@@ -15,13 +15,19 @@ UNSAFE_NAMES = ['../outside/rel.txt', '../../outside/rel2.txt', 'a/../../dotdot.
 
 
 def build_zip(entries):
-    """Builds an in-memory ZIP. entries: list of (name, data)."""
+    """
+    Builds an in-memory ZIP. entries: list of (name, data). zipfile truncates names at a NUL byte, so a NUL is
+    written as a placeholder byte and patched into the raw name fields afterwards.
+    """
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, 'w', zipfile.ZIP_STORED) as z:
         for name, data in entries:
-            z.writestr(zipfile.ZipInfo(name), data)
-    buf.seek(0)
-    return buf
+            z.writestr(zipfile.ZipInfo(name.replace('\x00', '\x01')), data)
+    raw = buf.getvalue()
+    for name, _ in entries:
+        if '\x00' in name:
+            raw = raw.replace(name.replace('\x00', '\x01').encode(), name.encode())
+    return io.BytesIO(raw)
 
 
 def list_files(root):
@@ -111,6 +117,25 @@ class ExtractPathTestCase(unittest.TestCase):
     def test_unsafe_name_with_nothing_left_is_skipped(self):
         self.assertEqual(self.extract([('ok.txt', b'ok'), ('../..', b'x')], retain_unsafe_paths=True), 0)
         self.assertEqual(list_files(self.out), {'ok.txt'})
+
+    def test_nul_byte_is_unsafe(self):
+        self.assertTrue(is_unsafe_entry_name('a\x00b.txt'))
+        self.assertEqual(sanitize_entry_name('a\x00b.txt'), 'a_b.txt')
+
+    def test_nul_byte_does_not_abort_extraction(self):
+        entries = [('first.txt', b'1'), ('bad\x00name.txt', b'x'), ('last.txt', b'2')]
+        self.assertEqual(self.extract(entries), 0)
+        self.assertEqual(list_files(self.out), {'first.txt', 'last.txt'})
+
+    def test_nul_byte_retained(self):
+        entries = [('first.txt', b'1'), ('bad\x00name.txt', b'x'), ('last.txt', b'2')]
+        self.assertEqual(self.extract(entries, retain_unsafe_paths=True), 0)
+        self.assertEqual(list_files(self.out), {'first.txt', 'last.txt', UNSAFE_PATHS_DIR + '/bad_name.txt'})
+
+    def test_unwritable_name_does_not_abort_extraction(self):
+        entries = [('first.txt', b'1'), ('x' * 300 + '.txt', b'x'), ('last.txt', b'2')]
+        self.assertEqual(self.extract(entries), 0)
+        self.assertEqual(list_files(self.out), {'first.txt', 'last.txt'})
 
     def test_collisions_still_handled(self):
         entries = [('a', b'file'), ('a/b.txt', b'nested')]

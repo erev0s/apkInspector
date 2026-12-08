@@ -19,7 +19,8 @@ def is_unsafe_entry_name(filename):
     """
     Checks whether a ZIP entry name could place a file outside the extraction directory. The check does not depend
     on the platform it runs on: a name is unsafe if it is absolute ('/x', '\\x'), starts with a drive prefix
-    ('C:/x', 'C:x') or contains a '..' component under either separator.
+    ('C:/x', 'C:x'), contains a '..' component under either separator or contains a NUL byte, which no filesystem
+    accepts and which would otherwise abort the whole extraction.
 
     :param filename: The entry name as found in the central directory
     :type filename: str
@@ -28,7 +29,7 @@ def is_unsafe_entry_name(filename):
     """
     if not filename:
         return False
-    if filename[0] in '/\\' or _DRIVE_PREFIX.match(filename):
+    if '\x00' in filename or filename[0] in '/\\' or _DRIVE_PREFIX.match(filename):
         return True
     return '..' in _entry_name_components(filename)
 
@@ -36,14 +37,15 @@ def is_unsafe_entry_name(filename):
 def sanitize_entry_name(filename):
     """
     Turns an entry name into a relative path that stays inside the directory it is joined to, by dropping any drive
-    prefix, leading separators and '.', '..' and empty components. For example '../../a/b.txt' becomes 'a/b.txt'.
+    prefix, leading separators and '.', '..' and empty components, and replacing NUL bytes with '_'. For example
+    '../../a/b.txt' becomes 'a/b.txt'.
 
     :param filename: The entry name as found in the central directory
     :type filename: str
     :return: The sanitized relative path using '/' as separator. Empty if nothing usable is left.
     :rtype: str
     """
-    name = _DRIVE_PREFIX.sub('', filename, count=1)
+    name = _DRIVE_PREFIX.sub('', filename.replace('\x00', '_'), count=1)
     return '/'.join(c for c in _entry_name_components(name) if c not in ('', '.', '..'))
 
 
@@ -209,15 +211,19 @@ def extract_all_files_from_central_directory(apk_file, central_directory_entries
             
             # Construct the output file path
             output_path = os.path.join(output_dir, modified_filename)
-            # Final guard, whatever the renaming above did: never write outside the output directory.
-            if not _is_within_directory(base_dir, output_path):
-                logging.warning(f"Entry {filename!r} resolves outside the output directory, skipping entry")
-                continue
-            # Create directories if necessary
-            os.makedirs(os.path.dirname(output_path), exist_ok=True)
-            # Write the extracted data to the output file
-            with open(output_path, 'wb') as output_file:
-                output_file.write(extracted_data)
+            try:
+                # Final guard, whatever the renaming above did: never write outside the output directory.
+                if not _is_within_directory(base_dir, output_path):
+                    logging.warning(f"Entry {filename!r} resolves outside the output directory, skipping entry")
+                    continue
+                # Create directories if necessary
+                os.makedirs(os.path.dirname(output_path), exist_ok=True)
+                # Write the extracted data to the output file
+                with open(output_path, 'wb') as output_file:
+                    output_file.write(extracted_data)
+            except (OSError, ValueError) as e:
+                # A name this filesystem refuses (too long, reserved characters, ...) must not abort the extraction
+                logging.warning(f"Could not write entry {filename!r}, skipping entry: {e}")
         return 0
     except Exception as e:
         print(f"Error extracting files: {e}")
