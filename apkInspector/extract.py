@@ -2,6 +2,68 @@ import logging
 import zlib
 import os
 import random
+import re
+
+# Folder, inside the output directory, that receives entries with unsafe paths when they are retained.
+UNSAFE_PATHS_DIR = "__unsafe_paths__"
+
+_DRIVE_PREFIX = re.compile(r'^[A-Za-z]:')
+
+
+def _entry_name_components(filename):
+    """Split an entry name on both '/' and '\\', since either acts as a separator on Windows."""
+    return re.split(r'[\\/]', filename)
+
+
+def is_unsafe_entry_name(filename):
+    """
+    Checks whether a ZIP entry name could place a file outside the extraction directory. The check does not depend
+    on the platform it runs on: a name is unsafe if it is absolute ('/x', '\\x'), starts with a drive prefix
+    ('C:/x', 'C:x') or contains a '..' component under either separator.
+
+    :param filename: The entry name as found in the central directory
+    :type filename: str
+    :return: True if the name is unsafe to join to an output directory
+    :rtype: bool
+    """
+    if not filename:
+        return False
+    if filename[0] in '/\\' or _DRIVE_PREFIX.match(filename):
+        return True
+    return '..' in _entry_name_components(filename)
+
+
+def sanitize_entry_name(filename):
+    """
+    Turns an entry name into a relative path that stays inside the directory it is joined to, by dropping any drive
+    prefix, leading separators and '.', '..' and empty components. For example '../../a/b.txt' becomes 'a/b.txt'.
+
+    :param filename: The entry name as found in the central directory
+    :type filename: str
+    :return: The sanitized relative path using '/' as separator. Empty if nothing usable is left.
+    :rtype: str
+    """
+    name = _DRIVE_PREFIX.sub('', filename, count=1)
+    return '/'.join(c for c in _entry_name_components(name) if c not in ('', '.', '..'))
+
+
+def _is_within_directory(base_dir, path):
+    """
+    Checks that path, once symlinks and '..' are resolved, lies strictly inside base_dir.
+
+    :param base_dir: The already resolved and case-normalised output directory
+    :type base_dir: str
+    :param path: The path that is about to be written
+    :type path: str
+    :rtype: bool
+    """
+    resolved_path = os.path.normcase(os.path.realpath(path))
+    try:
+        inside = os.path.commonpath([base_dir, resolved_path]) == base_dir
+    except ValueError:
+        # e.g. a different drive on Windows
+        return False
+    return inside and resolved_path != base_dir
 
 
 def extract_file_based_on_header_info(apk_file, local_header_info, central_directory_info):
@@ -66,9 +128,14 @@ def extract_file_based_on_header_info(apk_file, local_header_info, central_direc
     return extracted_data, indicator
 
 
-def extract_all_files_from_central_directory(apk_file, central_directory_entries, local_header_entries, output_dir, retain_collisions=False):
+def extract_all_files_from_central_directory(apk_file, central_directory_entries, local_header_entries, output_dir,
+                                             retain_collisions=False, retain_unsafe_paths=False):
     """
     Extracts all files from an APK based on the entries detected in the central_directory_entries.
+
+    Entry names come from the archive and are untrusted. An entry whose name is absolute, carries a drive prefix or
+    contains '..' (see is_unsafe_entry_name) is skipped with a warning, unless retain_unsafe_paths is set. Whatever the
+    flags, no file is ever written outside output_dir.
 
     :param apk_file: The APK file e.g. with open('test.apk', 'rb') as apk_file
     :type apk_file: bytesIO
@@ -80,6 +147,8 @@ def extract_all_files_from_central_directory(apk_file, central_directory_entries
     :type output_dir: str
     :param retain_collisions: If True, rename and retain entries that cause file/directory collisions. If False, skip them.
     :type retain_collisions: bool
+    :param retain_unsafe_paths: If True, retain entries with unsafe paths by writing them under the __unsafe_paths__ folder of output_dir with a sanitized name (see sanitize_entry_name), adding a random suffix if that name is taken. If False, skip them.
+    :type retain_unsafe_paths: bool
     :return: Returns 0 if no errors, 1 if an exception and 2 if the output directory already exists
     :rtype: int
     """
@@ -90,18 +159,29 @@ def extract_all_files_from_central_directory(apk_file, central_directory_entries
             return 2
         # Create the output directory or overwrite if it already exists
         os.makedirs(output_dir, exist_ok=True)
+        base_dir = os.path.normcase(os.path.realpath(output_dir))
         # Iterate over central directory entries
         for filename, cd_header_info in central_directory_entries.items():
             if not filename:
                 # to account for the cases where an empty filename entry is added
                 continue
+
+            modified_filename = filename
+            unsafe_path = is_unsafe_entry_name(filename)
+            if unsafe_path:
+                sanitized = sanitize_entry_name(filename)
+                if not retain_unsafe_paths or not sanitized:
+                    logging.warning(f"Unsafe path detected for {filename!r}, skipping entry")
+                    continue
+                modified_filename = f"{UNSAFE_PATHS_DIR}/{sanitized}"
+                logging.warning(f"Unsafe path detected for {filename!r}, retaining it as {modified_filename!r}")
+
             # Extract the file using the local header information
             extracted_data = \
                 extract_file_based_on_header_info(apk_file, local_header_entries[filename], cd_header_info)[0]
             
             # Check for file/directory collisions and rename if necessary
-            path_components = filename.split('/')
-            modified_filename = filename
+            path_components = modified_filename.split('/')
             collision_detected = False
             for i in range(1, len(path_components)):
                 partial_path = os.path.join(output_dir, '/'.join(path_components[:i]))
@@ -120,9 +200,19 @@ def extract_all_files_from_central_directory(apk_file, central_directory_entries
             # Skip this entry if collision detected and not retaining
             if collision_detected and not retain_collisions:
                 continue
+
+            # A retained unsafe entry may sanitize to a name already written, e.g. '../a.txt' and '../../a.txt'.
+            # Never overwrite in that case.
+            if unsafe_path:
+                while os.path.exists(os.path.join(output_dir, modified_filename)):
+                    modified_filename = f"{modified_filename}__collision__{random.randint(10000, 99999)}"
             
             # Construct the output file path
             output_path = os.path.join(output_dir, modified_filename)
+            # Final guard, whatever the renaming above did: never write outside the output directory.
+            if not _is_within_directory(base_dir, output_path):
+                logging.warning(f"Entry {filename!r} resolves outside the output directory, skipping entry")
+                continue
             # Create directories if necessary
             os.makedirs(os.path.dirname(output_path), exist_ok=True)
             # Write the extracted data to the output file

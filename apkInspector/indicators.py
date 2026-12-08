@@ -2,7 +2,7 @@ import io
 import logging
 import struct
 
-from .extract import extract_file_based_on_header_info
+from .extract import extract_file_based_on_header_info, is_unsafe_entry_name
 from .headers import ZipEntry
 from .axml import ResChunkHeader, StringPoolType, XmlResourceMapType, XmlStartElement, ManifestStruct, ResXMLHeader, \
     read_remaining
@@ -56,6 +56,19 @@ def detect_path_collisions(central_directory_entries):
     return collision_entries
 
 
+def detect_unsafe_paths(central_directory_entries):
+    """
+    Detects ZIP entries whose names could place a file outside the extraction directory: absolute names, names with
+    a drive prefix and names with '..' components (Zip Slip).
+
+    :param central_directory_entries: Dictionary of central directory entries
+    :type central_directory_entries: dict
+    :return: The entry names with unsafe paths
+    :rtype: list
+    """
+    return [filename for filename in central_directory_entries if is_unsafe_entry_name(filename)]
+
+
 def zip_tampering_indicators(apk_file, strict: bool):
     """
     Method to check the for indicators of tampering in the ZIP structure of the APK. These tamperings in the ZIP
@@ -87,6 +100,11 @@ def zip_tampering_indicators(apk_file, strict: bool):
     collision_count = detect_path_collisions(zipentry_dict["central_directory"])
     if len(collision_count) > 0:
         zip_tampering_indicators_dict['path_collisions'] = len(collision_count)
+
+    # Check for entry names that would escape the extraction directory
+    unsafe_paths = detect_unsafe_paths(zipentry_dict["central_directory"])
+    if unsafe_paths:
+        zip_tampering_indicators_dict['unsafe_paths'] = unsafe_paths
     
     for key in common_keys:
         cd_entry = zipentry_dict["central_directory"][key]

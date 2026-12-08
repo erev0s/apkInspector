@@ -514,7 +514,7 @@ class ZipEntry:
         """
         return [vl for vl in self.central_directory.to_dict()]
 
-    def extract_all(self, extract_path, apk_name):
+    def extract_all(self, extract_path, apk_name, retain_collisions=False, retain_unsafe_paths=False):
         """
         Extracts all the contents of the APK.
 
@@ -522,10 +522,16 @@ class ZipEntry:
         :type extract_path: str
         :param apk_name: the name of the apk
         :type apk_name: str
+        :param retain_collisions: If True, rename and retain entries that cause file/directory collisions. If False, skip them.
+        :type retain_collisions: bool
+        :param retain_unsafe_paths: If True, retain entries with unsafe paths (absolute, drive prefix or '..') under the __unsafe_paths__ folder with a sanitized name. If False, skip them.
+        :type retain_unsafe_paths: bool
         """
         output_path = os.path.join(extract_path, apk_name)
         if not extract_all_files_from_central_directory(self.zip, self.to_dict()["central_directory"],
-                                                        self.to_dict()["local_headers"], output_path):
+                                                        self.to_dict()["local_headers"], output_path,
+                                                        retain_collisions=retain_collisions,
+                                                        retain_unsafe_paths=retain_unsafe_paths):
             logging.info(f"Extraction successful for: {apk_name}")
 
 

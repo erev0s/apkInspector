@@ -1,0 +1,157 @@
+import io
+import os
+import tempfile
+import unittest
+import zipfile
+from unittest import mock
+
+from apkInspector.extract import extract_all_files_from_central_directory, is_unsafe_entry_name, \
+    sanitize_entry_name, UNSAFE_PATHS_DIR
+from apkInspector.headers import ZipEntry
+from apkInspector.indicators import zip_tampering_indicators
+
+UNSAFE_NAMES = ['../outside/rel.txt', '../../outside/rel2.txt', 'a/../../dotdot.txt', '..\\backslash.txt',
+                'C:/drive.txt', 'C:drive_relative.txt', '/absolute_root.txt']
+
+
+def build_zip(entries):
+    """Builds an in-memory ZIP. entries: list of (name, data)."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_STORED) as z:
+        for name, data in entries:
+            z.writestr(zipfile.ZipInfo(name), data)
+    buf.seek(0)
+    return buf
+
+
+def list_files(root):
+    found = set()
+    for dirpath, _, files in os.walk(root):
+        for f in files:
+            found.add(os.path.relpath(os.path.join(dirpath, f), root).replace(os.sep, '/'))
+    return found
+
+
+class ExtractPathTestCase(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        # Nest the output directory so that '../' and '../../' stay inside the temporary directory
+        self.root = self._tmp.name
+        self.work = os.path.join(self.root, 'w1', 'w2')
+        os.makedirs(self.work)
+        self.out = os.path.join(self.work, 'out')
+        self.victim = os.path.join(self.work, 'victim.txt')
+        with open(self.victim, 'w') as f:
+            f.write('original')
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def extract(self, entries, **kwargs):
+        apk = build_zip(entries)
+        zipentry = ZipEntry.parse(apk)
+        d = zipentry.to_dict()
+        return extract_all_files_from_central_directory(apk, d['central_directory'], d['local_headers'],
+                                                        self.out, **kwargs)
+
+    def assert_nothing_outside(self):
+        outside = {f for f in list_files(self.root) if not f.startswith('w1/w2/out/')}
+        self.assertEqual(outside, {'w1/w2/victim.txt'})
+        with open(self.victim) as f:
+            self.assertEqual(f.read(), 'original')
+
+    def hostile_entries(self):
+        absolute = os.path.join(self.root, 'abs_target', 'abs.txt').replace(os.sep, '/')
+        names = UNSAFE_NAMES + ['../victim.txt', absolute]
+        return [('AndroidManifest.xml', b'm'), ('res/raw/ok.txt', b'ok')] + [(n, b'MARKER') for n in names]
+
+    def test_is_unsafe_entry_name(self):
+        for name in UNSAFE_NAMES + ['\\\\server\\share\\x', 'c:\\x']:
+            self.assertTrue(is_unsafe_entry_name(name), name)
+        for name in ['', 'a/b.txt', 'a..b/c', '..foo', 'foo..', './a', 'a//b', 'res/raw/x.y']:
+            self.assertFalse(is_unsafe_entry_name(name), name)
+
+    def test_sanitize_entry_name(self):
+        self.assertEqual(sanitize_entry_name('../../a/b.txt'), 'a/b.txt')
+        self.assertEqual(sanitize_entry_name('a/../../x'), 'a/x')
+        self.assertEqual(sanitize_entry_name('/etc/x'), 'etc/x')
+        self.assertEqual(sanitize_entry_name('C:\\Users\\x'), 'Users/x')
+        self.assertEqual(sanitize_entry_name('..\\..'), '')
+
+    def test_unsafe_paths_skipped_by_default(self):
+        self.assertEqual(self.extract(self.hostile_entries()), 0)
+        self.assertEqual(list_files(self.out), {'AndroidManifest.xml', 'res/raw/ok.txt'})
+        self.assert_nothing_outside()
+
+    def test_unsafe_paths_retained(self):
+        self.assertEqual(self.extract(self.hostile_entries(), retain_unsafe_paths=True), 0)
+        files = list_files(self.out)
+        self.assertIn('AndroidManifest.xml', files)
+        self.assertIn('res/raw/ok.txt', files)
+        unsafe = sorted(f for f in files if f.startswith(UNSAFE_PATHS_DIR + '/'))
+        # every unsafe entry is kept, none is lost to an overwrite
+        self.assertEqual(len(unsafe), len(UNSAFE_NAMES) + 2)
+        self.assertIn(UNSAFE_PATHS_DIR + '/outside/rel.txt', unsafe)
+        self.assertIn(UNSAFE_PATHS_DIR + '/victim.txt', unsafe)
+        self.assertIn(UNSAFE_PATHS_DIR + '/a/dotdot.txt', unsafe)
+        self.assert_nothing_outside()
+
+    def test_retained_unsafe_does_not_overwrite(self):
+        entries = [(UNSAFE_PATHS_DIR + '/x.txt', b'legit'), ('../x.txt', b'one'), ('../../x.txt', b'two')]
+        self.assertEqual(self.extract(entries, retain_unsafe_paths=True), 0)
+        files = list_files(self.out)
+        self.assertEqual(len(files), 3)
+        contents = set()
+        for f in files:
+            with open(os.path.join(self.out, f), 'rb') as fh:
+                contents.add(fh.read())
+        self.assertEqual(contents, {b'legit', b'one', b'two'})
+        self.assert_nothing_outside()
+
+    def test_unsafe_name_with_nothing_left_is_skipped(self):
+        self.assertEqual(self.extract([('ok.txt', b'ok'), ('../..', b'x')], retain_unsafe_paths=True), 0)
+        self.assertEqual(list_files(self.out), {'ok.txt'})
+
+    def test_collisions_still_handled(self):
+        entries = [('a', b'file'), ('a/b.txt', b'nested')]
+        self.assertEqual(self.extract(entries), 0)
+        self.assertEqual(list_files(self.out), {'a'})
+
+    def test_collisions_retained(self):
+        entries = [('a', b'file'), ('a/b.txt', b'nested')]
+        self.assertEqual(self.extract(entries, retain_collisions=True), 0)
+        files = list_files(self.out)
+        self.assertEqual(len(files), 2)
+        self.assertIn('a', files)
+        self.assertTrue(any(f.startswith('a__collision__') and f.endswith('/b.txt') for f in files))
+
+    def test_final_guard_without_name_check(self):
+        # Even if the name check missed an entry, the resolved-path guard must still stop the write.
+        with mock.patch('apkInspector.extract.is_unsafe_entry_name', return_value=False):
+            self.assertEqual(self.extract(self.hostile_entries()), 0)
+        self.assert_nothing_outside()
+
+    def test_zipentry_extract_all(self):
+        apk = build_zip(self.hostile_entries())
+        ZipEntry.parse(apk).extract_all(self.work, 'out')
+        self.assertEqual(list_files(self.out), {'AndroidManifest.xml', 'res/raw/ok.txt'})
+        self.assert_nothing_outside()
+
+    def test_zipentry_extract_all_retain(self):
+        apk = build_zip(self.hostile_entries())
+        ZipEntry.parse(apk).extract_all(self.work, 'out', retain_unsafe_paths=True)
+        self.assertIn(UNSAFE_PATHS_DIR + '/outside/rel.txt', list_files(self.out))
+        self.assert_nothing_outside()
+
+    def test_unsafe_paths_indicator(self):
+        apk = build_zip([('AndroidManifest.xml', b'm'), ('../evil.txt', b'x'), ('ok.txt', b'ok')])
+        indicators = zip_tampering_indicators(apk, False)
+        self.assertEqual(indicators.get('unsafe_paths'), ['../evil.txt'])
+
+    def test_no_unsafe_paths_indicator_for_clean_zip(self):
+        apk = build_zip([('AndroidManifest.xml', b'm'), ('ok.txt', b'ok')])
+        self.assertNotIn('unsafe_paths', zip_tampering_indicators(apk, False))
+
+
+if __name__ == '__main__':
+    unittest.main()

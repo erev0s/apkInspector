@@ -50,7 +50,14 @@ def main():
     parser.add_argument('-x', '--extract', action='store_true', help='Attempt to extract the file specified by the -f '
                                                                      'flag')
     parser.add_argument('-xa', '--extract-all', action='store_true', help='Attempt to extract all files detected in '
-                                                                          'the central directory header -- skipping collisions!')
+                                                                          'the central directory header. Entries that '
+                                                                          'collide or have unsafe paths are skipped '
+                                                                          'unless the matching --retain flag is given')
+    parser.add_argument('--retain-collisions', action='store_true',
+                        help='With -xa, rename and keep entries that collide with an existing file instead of skipping them')
+    parser.add_argument('--retain-unsafe-paths', action='store_true',
+                        help='With -xa, keep entries whose path is absolute or contains ".." by writing them under '
+                             'the __unsafe_paths__ folder with a sanitized name, instead of skipping them')
     parser.add_argument('-m', '--manifest', action='store_true',
                         help='Extract and decode the AndroidManifest.xml')
     parser.add_argument('-sm', '--specify-manifest', help='Pass an encoded AndroidManifest.xml file to be decoded')
@@ -109,7 +116,9 @@ def main():
                     print_headers_of_filename(cd_h_of_file, local_header_of_file)
                 elif args.extract_all:
                     print(f"Number of entries: {len(zipentry.central_directory.entries)}")
-                    if not extract_all_files_from_central_directory(apk_file, zipentry.to_dict()["central_directory"], zipentry.to_dict()["local_headers"], apk_name):
+                    if not extract_all_files_from_central_directory(apk_file, zipentry.to_dict()["central_directory"], zipentry.to_dict()["local_headers"], apk_name,
+                                                                    retain_collisions=args.retain_collisions,
+                                                                    retain_unsafe_paths=args.retain_unsafe_paths):
                         print(f"Extraction successful for: {apk_name}")
                 elif args.list_local:
                     show_and_save_info_of_headers(zipentry.to_dict()["local_headers"], apk_name, "local", args.export, True)
