@@ -209,6 +209,24 @@ class CliTestCase(unittest.TestCase):
         with open('good_central_header.json') as f:
             self.assertIn('AndroidManifest.xml', f.read())
 
+    def test_unreadable_apk_is_reported(self):
+        with open('junk.apk', 'wb') as f:
+            f.write(b'PK\x05\x06' + b'\xff' * 40)
+        for flags in (['-a'], ['-m'], ['-ll'], ['-xa'], ['-f', 'x', '-x']):
+            code, out = self.run_cli('-apk', 'junk.apk', *flags)
+            self.assertEqual(code, 1, flags)
+            self.assertIn('Could not process junk.apk', out)
+
+    def test_unreadable_apk_does_not_stop_folder(self):
+        os.mkdir('apks')
+        with open(os.path.join('apks', 'a_junk.apk'), 'wb') as f:
+            f.write(b'PK\x05\x06' + b'\xff' * 40)
+        shutil.copy(VALID_APK, os.path.join('apks', 'b_good.apk'))
+        code, out = self.run_cli('-apk', 'apks', '-a')
+        self.assertEqual(code, 1)
+        self.assertIn('Could not process', out)
+        self.assertIn('does not seem to be tampered', out)
+
     def test_specify_manifest_unparsable(self):
         with open('bad.bin', 'wb') as f:
             f.write(b'garbage')

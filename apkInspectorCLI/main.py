@@ -127,81 +127,86 @@ def main():
         for apk in apk_files:
             pretty_print_header(f"Results for {apk}:")
             apk_name = os.path.splitext(apk)[0]
-            with open(apk, 'rb') as apk_file:
-                zipentry = ZipEntry.parse(apk_file)
-                if args.filename:
-                    if args.filename not in zipentry.central_directory.entries:
-                        print(f"It appears that file: {args.filename} is not among the entries of the central directory!")
-                        exit_code = 1
-                        continue
-                    if args.filename not in zipentry.local_headers:
-                        print(f"It appears that file: {args.filename} has no local header, so it cannot be read!")
-                        exit_code = 1
-                        continue
-                    cd_h_of_file = zipentry.get_central_directory_entry_dict(args.filename)
-                    local_header_of_file = zipentry.get_local_header_dict(args.filename)
-                    print_headers_of_filename(cd_h_of_file, local_header_of_file)
-                    if args.extract:
+            try:
+                with open(apk, 'rb') as apk_file:
+                    zipentry = ZipEntry.parse(apk_file)
+                    if args.filename:
+                        if args.filename not in zipentry.central_directory.entries:
+                            print(f"It appears that file: {args.filename} is not among the entries of the central directory!")
+                            exit_code = 1
+                            continue
+                        if args.filename not in zipentry.local_headers:
+                            print(f"It appears that file: {args.filename} has no local header, so it cannot be read!")
+                            exit_code = 1
+                            continue
+                        cd_h_of_file = zipentry.get_central_directory_entry_dict(args.filename)
+                        local_header_of_file = zipentry.get_local_header_dict(args.filename)
+                        print_headers_of_filename(cd_h_of_file, local_header_of_file)
+                        if args.extract:
+                            try:
+                                extracted_data = extract_file_based_on_header_info(apk_file, local_header_of_file, cd_h_of_file)[0]
+                            except Exception as e:
+                                print(f"Could not extract {args.filename} from {apk}: {error_name(e)}: {e}")
+                                exit_code = 1
+                                continue
+                            if not save_data_to_file(f"EXTRACTED_{flat_entry_name(args.filename)}", extracted_data):
+                                exit_code = 1
+                    elif args.extract_all:
+                        print(f"Number of entries: {len(zipentry.central_directory.entries)}")
+                        result = extract_all_files_from_central_directory(apk_file, zipentry.to_dict()["central_directory"], zipentry.to_dict()["local_headers"], apk_name,
+                                                                          retain_collisions=args.retain_collisions,
+                                                                          retain_unsafe_paths=args.retain_unsafe_paths)
+                        if result == 0:
+                            print(f"Extraction successful for: {apk_name}")
+                        else:
+                            if result == 3:
+                                print(f"Extraction finished with errors for: {apk_name}, some entries could not be extracted")
+                            exit_code = 1
+                    elif args.list_local:
+                        show_and_save_info_of_headers(zipentry.to_dict()["local_headers"], apk_name, "local", args.export, True)
+                        print(f"Local headers list complete. Export: {args.export}")
+                    elif args.list_central:
+                        show_and_save_info_of_headers(zipentry.to_dict()["central_directory"], apk_name, "central", args.export, True)
+                        print(f"Central header list complete. Export: {args.export}")
+                    elif args.list_all:
+                        show_and_save_info_of_headers(zipentry.to_dict()["central_directory"], apk_name, "local", args.export, True)
+                        show_and_save_info_of_headers(zipentry.to_dict()["local_headers"], apk_name, "local", args.export, True)
+                        print(f"Central and local headers list complete. Export: {args.export}")
+                    elif args.manifest:
+                        if "AndroidManifest.xml" not in zipentry.central_directory.entries or \
+                                "AndroidManifest.xml" not in zipentry.local_headers:
+                            print(f"No AndroidManifest.xml found in: {apk}")
+                            exit_code = 1
+                            continue
+                        cd_h_of_file = zipentry.get_central_directory_entry_dict("AndroidManifest.xml")
+                        local_header_of_file = zipentry.get_local_header_dict("AndroidManifest.xml")
                         try:
                             extracted_data = extract_file_based_on_header_info(apk_file, local_header_of_file, cd_h_of_file)[0]
                         except Exception as e:
-                            print(f"Could not extract {args.filename} from {apk}: {error_name(e)}: {e}")
+                            print(f"Could not extract the AndroidManifest.xml of {apk}: {error_name(e)}: {e}")
                             exit_code = 1
                             continue
-                        if not save_data_to_file(f"EXTRACTED_{flat_entry_name(args.filename)}", extracted_data):
+                        if not decode_manifest_to_file(extracted_data, apk):
                             exit_code = 1
-                elif args.extract_all:
-                    print(f"Number of entries: {len(zipentry.central_directory.entries)}")
-                    result = extract_all_files_from_central_directory(apk_file, zipentry.to_dict()["central_directory"], zipentry.to_dict()["local_headers"], apk_name,
-                                                                      retain_collisions=args.retain_collisions,
-                                                                      retain_unsafe_paths=args.retain_unsafe_paths)
-                    if result == 0:
-                        print(f"Extraction successful for: {apk_name}")
+                    elif args.analyze:
+                        tamperings = apk_tampering_check(zipentry.zip, False)
+                        if tamperings['zip tampering']:
+                            print(
+                                f"\nThe zip structure was tampered with using the following patterns:\n")
+                            print_nested_dict(tamperings['zip tampering'])
+                        else:
+                            print(f"No files were detected were a tampering in the zip structure was present.")
+                        if tamperings['manifest tampering']:
+                            print(f"\n\nThe AndroidManifest.xml file was tampered using the following patterns:\n")
+                            print_nested_dict(tamperings['manifest tampering'])
+                        else:
+                            print(f"The AndroidManifest.xml file does not seem to be tampered structurally.")
                     else:
-                        if result == 3:
-                            print(f"Extraction finished with errors for: {apk_name}, some entries could not be extracted")
-                        exit_code = 1
-                elif args.list_local:
-                    show_and_save_info_of_headers(zipentry.to_dict()["local_headers"], apk_name, "local", args.export, True)
-                    print(f"Local headers list complete. Export: {args.export}")
-                elif args.list_central:
-                    show_and_save_info_of_headers(zipentry.to_dict()["central_directory"], apk_name, "central", args.export, True)
-                    print(f"Central header list complete. Export: {args.export}")
-                elif args.list_all:
-                    show_and_save_info_of_headers(zipentry.to_dict()["central_directory"], apk_name, "local", args.export, True)
-                    show_and_save_info_of_headers(zipentry.to_dict()["local_headers"], apk_name, "local", args.export, True)
-                    print(f"Central and local headers list complete. Export: {args.export}")
-                elif args.manifest:
-                    if "AndroidManifest.xml" not in zipentry.central_directory.entries or \
-                            "AndroidManifest.xml" not in zipentry.local_headers:
-                        print(f"No AndroidManifest.xml found in: {apk}")
-                        exit_code = 1
-                        continue
-                    cd_h_of_file = zipentry.get_central_directory_entry_dict("AndroidManifest.xml")
-                    local_header_of_file = zipentry.get_local_header_dict("AndroidManifest.xml")
-                    try:
-                        extracted_data = extract_file_based_on_header_info(apk_file, local_header_of_file, cd_h_of_file)[0]
-                    except Exception as e:
-                        print(f"Could not extract the AndroidManifest.xml of {apk}: {error_name(e)}: {e}")
-                        exit_code = 1
-                        continue
-                    if not decode_manifest_to_file(extracted_data, apk):
-                        exit_code = 1
-                elif args.analyze:
-                    tamperings = apk_tampering_check(zipentry.zip, False)
-                    if tamperings['zip tampering']:
-                        print(
-                            f"\nThe zip structure was tampered with using the following patterns:\n")
-                        print_nested_dict(tamperings['zip tampering'])
-                    else:
-                        print(f"No files were detected were a tampering in the zip structure was present.")
-                    if tamperings['manifest tampering']:
-                        print(f"\n\nThe AndroidManifest.xml file was tampered using the following patterns:\n")
-                        print_nested_dict(tamperings['manifest tampering'])
-                    else:
-                        print(f"The AndroidManifest.xml file does not seem to be tampered structurally.")
-                else:
-                    parser.print_help()
+                        parser.print_help()
+            except Exception as e:
+                # One unreadable APK (e.g. a corrupt zip structure) must not stop the run for the others
+                print(f"Could not process {apk}: {error_name(e)}: {e}")
+                exit_code = 1
         return exit_code
     elif args.specify_manifest:
         with open(args.specify_manifest, 'rb') as enc_manifest:
