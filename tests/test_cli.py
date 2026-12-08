@@ -62,6 +62,19 @@ class CliTestCase(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn('No AndroidManifest.xml found in: none.apk', out)
 
+    def test_manifest_corrupt_deflate(self):
+        with zipfile.ZipFile('corrupt.apk', 'w', zipfile.ZIP_DEFLATED) as z:
+            z.writestr('AndroidManifest.xml', b'M' * 500)
+        raw = bytearray(open('corrupt.apk', 'rb').read())
+        start = raw.index(b'AndroidManifest.xml') + len('AndroidManifest.xml')
+        raw[start:start + 4] = b'\xff\xff\xff\xff'
+        with open('corrupt.apk', 'wb') as f:
+            f.write(raw)
+        code, out = self.run_cli('-apk', 'corrupt.apk', '-m')
+        self.assertEqual(code, 1)
+        self.assertIn('Could not extract the AndroidManifest.xml of corrupt.apk: zlib.error', out)
+        self.assertFalse(os.path.exists('decoded_AndroidManifest.xml'))
+
     def test_manifest_folder_continues_after_bad_apk(self):
         os.mkdir('apks')
         write_zip(os.path.join('apks', 'bad.apk'), [('AndroidManifest.xml', b'garbage')])

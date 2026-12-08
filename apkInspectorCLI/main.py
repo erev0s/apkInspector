@@ -20,6 +20,11 @@ def print_nested_dict(dictionary, parent_key=''):
             print(f"{full_key}: {value}")
 
 
+def error_name(e):
+    """Name of an exception type, with its module unless builtin, e.g. 'KeyError' or 'zlib.error'."""
+    return type(e).__name__ if type(e).__module__ == 'builtins' else f"{type(e).__module__}.{type(e).__name__}"
+
+
 def decode_manifest_to_file(raw_manifest, source):
     """
     Decodes a binary AndroidManifest.xml and saves it as decoded_AndroidManifest.xml. The input comes from an untrusted
@@ -35,8 +40,7 @@ def decode_manifest_to_file(raw_manifest, source):
     try:
         manifest = get_manifest(io.BytesIO(raw_manifest))
     except Exception as e:
-        error_type = type(e).__name__ if type(e).__module__ == 'builtins' else f"{type(e).__module__}.{type(e).__name__}"
-        print(f"Could not decode the AndroidManifest.xml of {source}: {error_type}: {e}")
+        print(f"Could not decode the AndroidManifest.xml of {source}: {error_name(e)}: {e}")
         return False
     with open("decoded_AndroidManifest.xml", "w", encoding="utf-8") as xml_file:
         xml_file.write(manifest)
@@ -164,7 +168,12 @@ def main():
                         continue
                     cd_h_of_file = zipentry.get_central_directory_entry_dict("AndroidManifest.xml")
                     local_header_of_file = zipentry.get_local_header_dict("AndroidManifest.xml")
-                    extracted_data = extract_file_based_on_header_info(apk_file, local_header_of_file, cd_h_of_file)[0]
+                    try:
+                        extracted_data = extract_file_based_on_header_info(apk_file, local_header_of_file, cd_h_of_file)[0]
+                    except Exception as e:
+                        print(f"Could not extract the AndroidManifest.xml of {apk}: {error_name(e)}: {e}")
+                        exit_code = 1
+                        continue
                     if not decode_manifest_to_file(extracted_data, apk):
                         exit_code = 1
                 elif args.analyze:
