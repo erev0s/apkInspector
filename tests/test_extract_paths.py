@@ -43,6 +43,14 @@ def build_zip_with_corrupt_entry(entries, corrupt_name):
     return io.BytesIO(bytes(raw))
 
 
+def list_dirs(root):
+    found = set()
+    for dirpath, dirnames, _ in os.walk(root):
+        for d in dirnames:
+            found.add(os.path.relpath(os.path.join(dirpath, d), root).replace(os.sep, '/'))
+    return found
+
+
 def list_files(root):
     found = set()
     for dirpath, _, files in os.walk(root):
@@ -76,6 +84,9 @@ class ExtractPathTestCase(unittest.TestCase):
     def assert_nothing_outside(self):
         outside = {f for f in list_files(self.root) if not f.startswith('w1/w2/out/')}
         self.assertEqual(outside - {'w1/w2/CaseProbe'}, {'w1/w2/victim.txt'})
+        # no directory either, not even an empty one
+        outside_dirs = {d for d in list_dirs(self.root) if d != 'w1/w2/out' and not d.startswith('w1/w2/out/')}
+        self.assertEqual(outside_dirs, {'w1', 'w1/w2'})
         with open(self.victim) as f:
             self.assertEqual(f.read(), 'original')
 
