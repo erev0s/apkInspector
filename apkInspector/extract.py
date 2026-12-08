@@ -151,9 +151,10 @@ def extract_all_files_from_central_directory(apk_file, central_directory_entries
     :type retain_collisions: bool
     :param retain_unsafe_paths: If True, retain entries with unsafe paths by writing them under the __unsafe_paths__ folder of output_dir with a sanitized name (see sanitize_entry_name), adding a random suffix if that name is taken. If False, skip them.
     :type retain_unsafe_paths: bool
-    :return: Returns 0 if no errors, 1 if an exception and 2 if the output directory already exists
+    :return: Returns 0 if no errors, 1 if an exception, 2 if the output directory already exists and 3 if the extraction finished but some entries could not be extracted or written (corrupt data, a name the filesystem refuses). Entries skipped on purpose (unsafe paths, collisions) do not count as errors.
     :rtype: int
     """
+    failed_entries = 0
     try:
         # Check if the output directory already exists
         if os.path.exists(output_dir):
@@ -185,6 +186,7 @@ def extract_all_files_from_central_directory(apk_file, central_directory_entries
             except Exception as e:
                 # A corrupt entry (e.g. invalid deflate data, no local header) must not abort the extraction
                 logging.warning(f"Could not extract entry {filename!r}, skipping entry: {e}")
+                failed_entries += 1
                 continue
             
             # Check for file/directory collisions and rename if necessary
@@ -235,6 +237,10 @@ def extract_all_files_from_central_directory(apk_file, central_directory_entries
             except (OSError, ValueError) as e:
                 # A name this filesystem refuses (too long, reserved characters, ...) must not abort the extraction
                 logging.warning(f"Could not write entry {filename!r}, skipping entry: {e}")
+                failed_entries += 1
+        if failed_entries:
+            logging.warning(f"{failed_entries} entries could not be extracted")
+            return 3
         return 0
     except Exception as e:
         print(f"Error extracting files: {e}")

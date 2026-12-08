@@ -86,6 +86,29 @@ class CliTestCase(unittest.TestCase):
         self.assertIn('Could not decode', out)
         self.assertIn('No AndroidManifest.xml found', out)
 
+    def test_extract_all_exit_codes(self):
+        shutil.copy(VALID_APK, 'good.apk')
+        code, out = self.run_cli('-apk', 'good.apk', '-xa')
+        self.assertFalse(code)
+        self.assertIn('Extraction successful for: good', out)
+        # the output directory exists now
+        code, out = self.run_cli('-apk', 'good.apk', '-xa')
+        self.assertEqual(code, 1)
+        self.assertIn('Output directory already exists', out)
+
+    def test_extract_all_partial_failure(self):
+        write_zip('long.apk', [('ok.txt', b'ok'), ('x' * 300 + '.txt', b'x')])
+        code, out = self.run_cli('-apk', 'long.apk', '-xa')
+        self.assertEqual(code, 1)
+        self.assertIn('Extraction finished with errors for: long', out)
+        self.assertTrue(os.path.isfile(os.path.join('long', 'ok.txt')))
+
+    def test_extract_all_skips_are_not_errors(self):
+        write_zip('slip.apk', [('ok.txt', b'ok'), ('../evil.txt', b'x')])
+        code, out = self.run_cli('-apk', 'slip.apk', '-xa')
+        self.assertFalse(code)
+        self.assertFalse(os.path.exists('evil.txt'))
+
     def test_specify_manifest_unparsable(self):
         with open('bad.bin', 'wb') as f:
             f.write(b'garbage')

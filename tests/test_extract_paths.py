@@ -147,14 +147,15 @@ class ExtractPathTestCase(unittest.TestCase):
 
     def test_unwritable_name_does_not_abort_extraction(self):
         entries = [('first.txt', b'1'), ('x' * 300 + '.txt', b'x'), ('last.txt', b'2')]
-        self.assertEqual(self.extract(entries), 0)
+        self.assertEqual(self.extract(entries), 3)
         self.assertEqual(list_files(self.out), {'first.txt', 'last.txt'})
 
     def test_corrupt_entry_does_not_abort_extraction(self):
         apk = build_zip_with_corrupt_entry([('first.txt', b'first' * 50), ('bad.txt', b'bad' * 50),
                                             ('last.txt', b'last' * 50)], 'bad.txt')
         d = ZipEntry.parse(apk).to_dict()
-        extract_all_files_from_central_directory(apk, d['central_directory'], d['local_headers'], self.out)
+        rc = extract_all_files_from_central_directory(apk, d['central_directory'], d['local_headers'], self.out)
+        self.assertEqual(rc, 3)
         self.assertEqual(list_files(self.out), {'first.txt', 'last.txt'})
 
     def test_collisions_still_handled(self):
@@ -220,7 +221,7 @@ class ExtractPathTestCase(unittest.TestCase):
 
     def test_zipentry_extract_all(self):
         apk = build_zip(self.hostile_entries())
-        ZipEntry.parse(apk).extract_all(self.work, 'out')
+        self.assertEqual(ZipEntry.parse(apk).extract_all(self.work, 'out'), 0)
         self.assertEqual(list_files(self.out), {'AndroidManifest.xml', 'res/raw/ok.txt'})
         self.assert_nothing_outside()
 

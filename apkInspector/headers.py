@@ -526,13 +526,17 @@ class ZipEntry:
         :type retain_collisions: bool
         :param retain_unsafe_paths: If True, retain entries with unsafe paths (absolute, drive prefix or '..') under the __unsafe_paths__ folder with a sanitized name. If False, skip them.
         :type retain_unsafe_paths: bool
+        :return: The result of extract_all_files_from_central_directory: 0 on success, 1 on an error, 2 if the output directory already exists, 3 if some entries could not be extracted
+        :rtype: int
         """
         output_path = os.path.join(extract_path, apk_name)
-        if not extract_all_files_from_central_directory(self.zip, self.to_dict()["central_directory"],
-                                                        self.to_dict()["local_headers"], output_path,
-                                                        retain_collisions=retain_collisions,
-                                                        retain_unsafe_paths=retain_unsafe_paths):
+        result = extract_all_files_from_central_directory(self.zip, self.to_dict()["central_directory"],
+                                                          self.to_dict()["local_headers"], output_path,
+                                                          retain_collisions=retain_collisions,
+                                                          retain_unsafe_paths=retain_unsafe_paths)
+        if not result:
             logging.info(f"Extraction successful for: {apk_name}")
+        return result
 
 
 def print_headers_of_filename(cd_h_of_file, local_header_of_file):

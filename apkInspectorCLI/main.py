@@ -146,10 +146,15 @@ def main():
                     print_headers_of_filename(cd_h_of_file, local_header_of_file)
                 elif args.extract_all:
                     print(f"Number of entries: {len(zipentry.central_directory.entries)}")
-                    if not extract_all_files_from_central_directory(apk_file, zipentry.to_dict()["central_directory"], zipentry.to_dict()["local_headers"], apk_name,
-                                                                    retain_collisions=args.retain_collisions,
-                                                                    retain_unsafe_paths=args.retain_unsafe_paths):
+                    result = extract_all_files_from_central_directory(apk_file, zipentry.to_dict()["central_directory"], zipentry.to_dict()["local_headers"], apk_name,
+                                                                      retain_collisions=args.retain_collisions,
+                                                                      retain_unsafe_paths=args.retain_unsafe_paths)
+                    if result == 0:
                         print(f"Extraction successful for: {apk_name}")
+                    else:
+                        if result == 3:
+                            print(f"Extraction finished with errors for: {apk_name}, some entries could not be extracted")
+                        exit_code = 1
                 elif args.list_local:
                     show_and_save_info_of_headers(zipentry.to_dict()["local_headers"], apk_name, "local", args.export, True)
                     print(f"Local headers list complete. Export: {args.export}")
