@@ -3,14 +3,19 @@ import os
 import struct
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 from unittest import mock
 
 import apkInspector.extract as extract
 import apkInspector.indicators as indicators
+from apkInspector.axml import get_manifest
 from apkInspector.headers import ZipEntry
+from apkInspector.helpers import sanitize_xml_name, escape_xml_entities
 from apkInspector.indicators import zip_tampering_indicators
+
+TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
 def deflated_zip(entries):
@@ -171,6 +176,60 @@ class TotalLimitTestCase(unittest.TestCase):
         self.assertEqual(methods.count('DEFLATED_TAMPERED'), 2)
         self.assertEqual(methods.count('NOT_CHECKED'), 3)
         self.assertLessEqual(sum(counted), 12001)
+
+
+def utf16(text):
+    return text.encode('utf-16le')
+
+
+class ManifestInjectionTestCase(unittest.TestCase):
+    def setUp(self):
+        with zipfile.ZipFile(os.path.join(TEST_DIR, 'res', 'minimal_orig.apk')) as z:
+            self.manifest = z.read('AndroidManifest.xml')
+        with open(os.path.join(TEST_DIR, 'res', 'manifest', 'AndroidManifest_CDATA.xml'), 'rb') as f:
+            self.cdata_manifest = f.read()
+
+    def test_sanitize_xml_name(self):
+        for name in ('manifest', 'uses-sdk', 'intent-filter', 'android', 'versionCode', 'a.b_c'):
+            self.assertEqual(sanitize_xml_name(name), name)
+        self.assertEqual(sanitize_xml_name('a><b/><c'), 'a__b___c')
+        self.assertEqual(sanitize_xml_name(''), '_')
+        self.assertEqual(sanitize_xml_name('1abc'), '_1abc')
+        self.assertEqual(sanitize_xml_name('x"y=z'), 'x_y_z')
+
+    def test_tag_name_cannot_inject(self):
+        evil = self.manifest.replace(utf16('uses-sdk'), utf16('a><b/><c'))
+        root = ET.fromstring(get_manifest(io.BytesIO(evil)))
+        self.assertIsNone(root.find('.//b'))
+        self.assertIsNotNone(root.find('a__b___c'))
+
+    def test_text_cannot_inject(self):
+        evil = self.cdata_manifest.replace(utf16('com.erev0s.minimal'), utf16('<evil/><!--abcdefg'))
+        out = get_manifest(io.BytesIO(evil))
+        root = ET.fromstring(out)
+        self.assertIsNone(root.find('.//evil'))
+        self.assertIn('&lt;evil/&gt;', out)
+
+    def test_sanitized_names_always_parse(self):
+        # Python's expat follows the stricter XML 4th edition name rules, so e.g. '\u2460' or '\u0132' must not pass
+        for raw in ('\u2460tag', 'a\u0132b', '\u00e9', '\u540d\u524d', '\u0661\u0662', 'a\u00b7b', 'a:b', '\x00',
+                    '-x', '.x', '\U0001f600', '\ud800'):
+            name = sanitize_xml_name(raw)
+            ET.fromstring(f'<{name} {name}="1"/>')
+        self.assertEqual(sanitize_xml_name('\u2460tag'), '_tag')
+
+    def test_escaped_text_always_parses(self):
+        value = escape_xml_entities('a\x00b\x1fc\ufffe\ud800<&>"\'\t\n')
+        root = ET.fromstring(f'<a b="{value}">{value}</a>')
+        self.assertEqual(root.text, 'a\ufffdb\ufffdc\ufffd\ufffd<&>"\'\t\n')
+
+    def test_invalid_characters_in_manifest_still_give_valid_xml(self):
+        evil = self.cdata_manifest.replace(utf16('com.erev0s.minimal'), utf16('com.erev0s\x00minimal'))
+        root = ET.fromstring(get_manifest(io.BytesIO(evil)))
+        self.assertIn('com.erev0s\ufffdminimal', ET.tostring(root, encoding='unicode'))
+        evil = self.manifest.replace(utf16('uses-sdk'), utf16('\u2460ses-sdk'))
+        root = ET.fromstring(get_manifest(io.BytesIO(evil)))
+        self.assertIsNotNone(root.find('_ses-sdk'))
 
 
 if __name__ == '__main__':

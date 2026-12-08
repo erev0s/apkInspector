@@ -5,7 +5,7 @@ import random
 
 from .extract import extract_file_based_on_header_info
 from .headers import ZipEntry
-from .helpers import escape_xml_entities
+from .helpers import escape_xml_entities, sanitize_xml_name
 
 logging.basicConfig(
     level=logging.DEBUG,
@@ -787,6 +787,7 @@ def process_attributes(attributes, string_list, ns_dict):
         if "\n" in name:
             # may be obfuscated attribute - https://github.com/REAndroid/APKEditor
             continue
+        name = sanitize_xml_name(name)
         if attr.typed_value_datatype == 1:  # reference type
             value = f"@{attr.typed_value_data}"
         elif attr.typed_value_datatype == 3:  # string type
@@ -808,9 +809,9 @@ def process_attributes(attributes, string_list, ns_dict):
             if not namespace:  # Same as with the empty name, points to an empty string in StringPool.
                 namespace = 'android'
             try:
-                attribute_list.append(f'{ns_dict[namespace]}:{name}="{value}"')
+                attribute_list.append(f'{sanitize_xml_name(ns_dict[namespace])}:{name}="{value}"')
             except:
-                attribute_list.append(f'{namespace.split("/")[-1]}:{name}="{value}"')
+                attribute_list.append(f'{sanitize_xml_name(namespace.split("/")[-1])}:{name}="{value}"')
         else:
             attribute_list.append(f'{name}="{value}"')
 
@@ -835,7 +836,8 @@ def create_manifest(elements, string_list):
     for element in elements:
         if isinstance(element, XmlStartNamespace):
             if element.ext[0] < len(string_list) or element.ext[1] < len(string_list):
-                namespaces[string_list[element.ext[0]]] = f'xmlns:{string_list[element.ext[0]]}="{string_list[element.ext[1]]}"'
+                prefix = sanitize_xml_name(string_list[element.ext[0]])
+                namespaces[prefix] = f'xmlns:{prefix}="{escape_xml_entities(string_list[element.ext[1]])}"'
                 ns_dict[string_list[element.ext[1]]] = string_list[element.ext[0]]
         elif isinstance(element, XmlStartElement):
             attributes = process_attributes(element.attributes, string_list, ns_dict)
@@ -848,17 +850,18 @@ def create_manifest(elements, string_list):
                     elif vl == 'android':
                         tmp_ns.append(f'xmlns:android="http://schemas.android.com/apk/res/android"')
                     ns_declared.append(vl)
+            tag_name = sanitize_xml_name(string_list[element.attrext[1]])
             if tmp_ns:
-                tag_line = f"<{string_list[element.attrext[1]]} {' '.join(tmp_ns)} {attributes}>\n" if attributes else f"<{string_list[element.attrext[1]]}>\n"
+                tag_line = f"<{tag_name} {' '.join(tmp_ns)} {attributes}>\n" if attributes else f"<{tag_name}>\n"
             else:
-                tag_line = f"<{string_list[element.attrext[1]]} {attributes}>\n" if attributes else f"<{string_list[element.attrext[1]]}>\n"
+                tag_line = f"<{tag_name} {attributes}>\n" if attributes else f"<{tag_name}>\n"
             android_manifest_xml.append(tag_line)
         elif isinstance(element, XmlcDataElement):
             if android_manifest_xml[-1][-1] == '\n':
-                android_manifest_xml[-1] = android_manifest_xml[-1].replace('\n',
-                                                                            string_list[element.data_index])
+                android_manifest_xml[-1] = android_manifest_xml[-1].replace(
+                    '\n', escape_xml_entities(string_list[element.data_index]))
         elif isinstance(element, XmlEndElement):
-            name = string_list[element.attrext[1]]
+            name = sanitize_xml_name(string_list[element.attrext[1]])
             closing_tag = f"</{name}>" if name == "manifest" else f"</{name}>\n"
             android_manifest_xml.append(closing_tag)
     return ''.join(android_manifest_xml)

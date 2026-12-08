@@ -51,9 +51,38 @@ def save_to_json(filename, dictionary):
         json.dump(dictionary, h_file, indent=4)
 
 
+_XML_NAME_START_CHARS = frozenset('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_')
+_XML_NAME_CHARS = _XML_NAME_START_CHARS | frozenset('0123456789-.')
+
+
+def _is_xml_char(c):
+    o = ord(c)
+    return o in (0x9, 0xA, 0xD) or 0x20 <= o <= 0xD7FF or 0xE000 <= o <= 0xFFFD or 0x10000 <= o <= 0x10FFFF
+
+
+def sanitize_xml_name(name):
+    """
+    Turns a string taken from a binary manifest into a valid XML name, so that it cannot inject markup into the decoded
+    XML. Only ASCII letters, digits, '_', '-' and '.' are kept, everything else becomes '_' (':' included, since
+    namespace prefixes are added separately), and a name that does not start with a letter or '_' gets a '_' prefix.
+    Non-ASCII letters are replaced too, because XML parsers disagree on which of them a name may hold (Python's expat
+    follows the stricter 4th edition rules). Names found in real manifests are left unchanged.
+
+    :param name: the tag, attribute or namespace prefix name
+    :type name: str
+    :return: the sanitized name
+    :rtype: str
+    """
+    cleaned = ''.join(c if c in _XML_NAME_CHARS else '_' for c in str(name))
+    if not cleaned or cleaned[0] not in _XML_NAME_START_CHARS:
+        cleaned = '_' + cleaned
+    return cleaned
+
+
 def escape_xml_entities(data):
     """
-    Escaping characters that cant be included within an XML file.
+    Escaping characters that cant be included within an XML file. Characters that XML does not allow at all (such as
+    NUL and other control characters) are replaced with U+FFFD, so the output stays well-formed.
 
     :param data: The string to escape
     :type data: str
@@ -67,4 +96,4 @@ def escape_xml_entities(data):
         '"': '&quot;',
         "'": '&apos;'
     }
-    return ''.join(replacements.get(c, c) for c in data)
+    return ''.join(replacements.get(c, c) if _is_xml_char(c) else '\ufffd' for c in data)
