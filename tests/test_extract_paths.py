@@ -9,7 +9,7 @@ from unittest import mock
 from apkInspector.extract import extract_all_files_from_central_directory, is_unsafe_entry_name, \
     sanitize_entry_name, UNSAFE_PATHS_DIR
 from apkInspector.headers import ZipEntry
-from apkInspector.indicators import zip_tampering_indicators
+from apkInspector.indicators import zip_tampering_indicators, apk_tampering_check
 
 UNSAFE_NAMES = ['../outside/rel.txt', '../../outside/rel2.txt', 'a/../../dotdot.txt', '..\\backslash.txt',
                 'C:/drive.txt', 'C:drive_relative.txt', '/absolute_root.txt']
@@ -219,6 +219,18 @@ class ExtractPathTestCase(unittest.TestCase):
     def test_no_unsafe_paths_indicator_for_clean_zip(self):
         apk = build_zip([('AndroidManifest.xml', b'm'), ('ok.txt', b'ok')])
         self.assertNotIn('unsafe_paths', zip_tampering_indicators(apk, False))
+
+    def test_analysis_with_unparsable_manifest(self):
+        apk = build_zip([('AndroidManifest.xml', b'not a binary manifest'), ('../evil.txt', b'x')])
+        result = apk_tampering_check(apk, False)
+        self.assertEqual(result['zip tampering'].get('unsafe_paths'), ['../evil.txt'])
+        self.assertEqual(result['manifest tampering'], {'unparsable_androidmanifest': True})
+
+    def test_analysis_with_missing_manifest(self):
+        apk = build_zip([('classes.dex', b'x'), ('../evil.txt', b'x')])
+        result = apk_tampering_check(apk, False)
+        self.assertEqual(result['zip tampering'].get('unsafe_paths'), ['../evil.txt'])
+        self.assertEqual(result['manifest tampering'], {'missing_androidmanifest': True})
 
 
 if __name__ == '__main__':

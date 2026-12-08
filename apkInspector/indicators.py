@@ -247,13 +247,23 @@ def apk_tampering_check(apk_file, strict: bool):
     :type apk_file: bytesIO
     :param strict: A boolean to strictly check all fields or not. Suggested value: False
     :type strict: bool
-    :return: Returns a combined dictionary with the results from the zip_tampering_indicators and the manifest_tampering_indicators
+    :return: Returns a combined dictionary with the results from the zip_tampering_indicators and the manifest_tampering_indicators. If the AndroidManifest.xml is absent from the central directory or the local headers, the manifest tampering dictionary holds 'missing_androidmanifest'. If it cannot be parsed, it holds 'unparsable_androidmanifest'.
     :rtype: dict
     """
     zip_tampering_indicators_dict = zip_tampering_indicators(apk_file, strict)
     zipentry = ZipEntry.parse(apk_file)
-    cd_h_of_file = zipentry.get_central_directory_entry_dict("AndroidManifest.xml")
-    local_header_of_file = zipentry.get_local_header_dict("AndroidManifest.xml")
-    manifest = io.BytesIO(extract_file_based_on_header_info(apk_file, local_header_of_file, cd_h_of_file)[0])
-    manifest_tampering_indicators_dict = manifest_tampering_indicators(manifest)
+    if "AndroidManifest.xml" not in zipentry.central_directory.entries or \
+            "AndroidManifest.xml" not in zipentry.local_headers:
+        manifest_tampering_indicators_dict = {'missing_androidmanifest': True}
+    else:
+        cd_h_of_file = zipentry.get_central_directory_entry_dict("AndroidManifest.xml")
+        local_header_of_file = zipentry.get_local_header_dict("AndroidManifest.xml")
+        try:
+            manifest = io.BytesIO(extract_file_based_on_header_info(apk_file, local_header_of_file, cd_h_of_file)[0])
+            manifest_tampering_indicators_dict = manifest_tampering_indicators(manifest)
+        except Exception as e:
+            # The APK is untrusted input: a manifest the parser cannot read is a finding, and it must not hide the
+            # zip tampering results already collected.
+            logging.warning(f"Could not parse the AndroidManifest.xml: {type(e).__name__}: {e}")
+            manifest_tampering_indicators_dict = {'unparsable_androidmanifest': True}
     return {'zip tampering': zip_tampering_indicators_dict, 'manifest tampering': manifest_tampering_indicators_dict}

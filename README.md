@@ -73,6 +73,7 @@ The library component of apkInspector is designed with extensibility in mind, al
    - Compressed entry with empty filename
    - Filenames/Path collisions
    - Unsafe entry paths that would escape the extraction directory
+   - Missing or unparsable AndroidManifest.xml
    - Unexpected starting signature of AndroidManifest.xml
    - Tampered StringCount value
    - Strings surpassing maximum length
