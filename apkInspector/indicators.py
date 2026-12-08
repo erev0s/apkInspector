@@ -2,7 +2,8 @@ import io
 import logging
 import struct
 
-from .extract import extract_file_based_on_header_info
+from . import extract
+from .extract import extract_file_based_on_header_info, is_unsafe_entry_name
 from .headers import ZipEntry
 from .axml import ResChunkHeader, StringPoolType, XmlResourceMapType, XmlStartElement, ManifestStruct, ResXMLHeader, \
     read_remaining
@@ -56,6 +57,19 @@ def detect_path_collisions(central_directory_entries):
     return collision_entries
 
 
+def detect_unsafe_paths(central_directory_entries):
+    """
+    Detects ZIP entries whose names could place a file outside the extraction directory: absolute names, names with
+    a drive prefix and names with '..' components (Zip Slip).
+
+    :param central_directory_entries: Dictionary of central directory entries
+    :type central_directory_entries: dict
+    :return: The entry names with unsafe paths
+    :rtype: list
+    """
+    return [filename for filename in central_directory_entries if is_unsafe_entry_name(filename)]
+
+
 def zip_tampering_indicators(apk_file, strict: bool):
     """
     Method to check the for indicators of tampering in the ZIP structure of the APK. These tamperings in the ZIP
@@ -87,7 +101,14 @@ def zip_tampering_indicators(apk_file, strict: bool):
     collision_count = detect_path_collisions(zipentry_dict["central_directory"])
     if len(collision_count) > 0:
         zip_tampering_indicators_dict['path_collisions'] = len(collision_count)
+
+    # Check for entry names that would escape the extraction directory
+    unsafe_paths = detect_unsafe_paths(zipentry_dict["central_directory"])
+    if unsafe_paths:
+        zip_tampering_indicators_dict['unsafe_paths'] = unsafe_paths
     
+    # Decompressing entries to find their actual compression method is bounded in total, like an extraction
+    checked_bytes = 0
     for key in common_keys:
         cd_entry = zipentry_dict["central_directory"][key]
         lh_entry = zipentry_dict["local_headers"][key]
@@ -97,10 +118,15 @@ def zip_tampering_indicators(apk_file, strict: bool):
         if lh_entry['compression_method'] not in [0, 8]:
             temp['local compression method'] = lh_entry['compression_method']
         if cd_entry['compression_method'] not in [0, 8] or lh_entry['compression_method'] not in [0, 8]:
-            indicator = \
-                extract_file_based_on_header_info(apk_file, lh_entry, cd_entry)[
-                    1]
-            temp['actual compression method'] = indicator
+            remaining = extract.MAX_TOTAL_EXTRACTED_SIZE - checked_bytes
+            if remaining <= 0:
+                temp['actual compression method'] = 'NOT_CHECKED'
+            else:
+                # At most one byte past the budget, which shows that the entry does not fit in it
+                data, indicator = extract_file_based_on_header_info(apk_file, lh_entry, cd_entry,
+                                                                    max_size=remaining + 1)
+                checked_bytes += len(data)
+                temp['actual compression method'] = indicator if len(data) <= remaining else 'NOT_CHECKED'
         df_keys = local_and_central_header_discrepancies(cd_entry, lh_entry, strict)
         if df_keys:
             temp['differing headers'] = df_keys
@@ -229,13 +255,23 @@ def apk_tampering_check(apk_file, strict: bool):
     :type apk_file: bytesIO
     :param strict: A boolean to strictly check all fields or not. Suggested value: False
     :type strict: bool
-    :return: Returns a combined dictionary with the results from the zip_tampering_indicators and the manifest_tampering_indicators
+    :return: Returns a combined dictionary with the results from the zip_tampering_indicators and the manifest_tampering_indicators. If the AndroidManifest.xml is absent from the central directory or the local headers, the manifest tampering dictionary holds 'missing_androidmanifest'. If it cannot be parsed, it holds 'unparsable_androidmanifest'.
     :rtype: dict
     """
     zip_tampering_indicators_dict = zip_tampering_indicators(apk_file, strict)
     zipentry = ZipEntry.parse(apk_file)
-    cd_h_of_file = zipentry.get_central_directory_entry_dict("AndroidManifest.xml")
-    local_header_of_file = zipentry.get_local_header_dict("AndroidManifest.xml")
-    manifest = io.BytesIO(extract_file_based_on_header_info(apk_file, local_header_of_file, cd_h_of_file)[0])
-    manifest_tampering_indicators_dict = manifest_tampering_indicators(manifest)
+    if "AndroidManifest.xml" not in zipentry.central_directory.entries or \
+            "AndroidManifest.xml" not in zipentry.local_headers:
+        manifest_tampering_indicators_dict = {'missing_androidmanifest': True}
+    else:
+        cd_h_of_file = zipentry.get_central_directory_entry_dict("AndroidManifest.xml")
+        local_header_of_file = zipentry.get_local_header_dict("AndroidManifest.xml")
+        try:
+            manifest = io.BytesIO(extract_file_based_on_header_info(apk_file, local_header_of_file, cd_h_of_file)[0])
+            manifest_tampering_indicators_dict = manifest_tampering_indicators(manifest)
+        except Exception as e:
+            # The APK is untrusted input: a manifest the parser cannot read is a finding, and it must not hide the
+            # zip tampering results already collected.
+            logging.warning(f"Could not parse the AndroidManifest.xml: {type(e).__name__}: {e}")
+            manifest_tampering_indicators_dict = {'unparsable_androidmanifest': True}
     return {'zip tampering': zip_tampering_indicators_dict, 'manifest tampering': manifest_tampering_indicators_dict}

@@ -4,8 +4,8 @@ import os
 import struct
 from typing import Dict
 
-from .extract import extract_file_based_on_header_info, extract_all_files_from_central_directory
-from .helpers import pretty_print_header, save_to_json, save_data_to_file
+from .extract import extract_file_based_on_header_info, extract_all_files_from_central_directory, flat_entry_name
+from .helpers import pretty_print_header, save_to_json, save_data_to_file, printable
 
 
 class EndOfCentralDirectoryRecord:
@@ -485,15 +485,16 @@ class ZipEntry:
 
         :param name: the name of the file to be read/extracted
         :type name: str
-        :param save: boolean to define whether the extracted file should be saved as well or not
+        :param save: boolean to define whether the extracted file should be saved as well or not. It is saved in the current directory as EXTRACTED_ followed by the entry name flattened to one safe file name (see flat_entry_name), e.g. EXTRACTED_res_raw_a.txt for 'res/raw/a.txt'.
         :type save: bool(, optional)
         :return: returns the raw bytes of the filename that was extracted
         :rtype: bytes
+        :raises KeyError: if the name is missing from the central directory or the local headers
         """
         extracted_file = extract_file_based_on_header_info(self.zip, self.get_local_header_dict(name),
                                                            self.get_central_directory_entry_dict(name))[0]
         if save:
-            save_data_to_file(f"EXTRACTED_{name}", extracted_file)
+            save_data_to_file(f"EXTRACTED_{flat_entry_name(name)}", extracted_file)
         return extracted_file
 
     def infolist(self) -> Dict[str, CentralDirectoryEntry]:
@@ -514,7 +515,7 @@ class ZipEntry:
         """
         return [vl for vl in self.central_directory.to_dict()]
 
-    def extract_all(self, extract_path, apk_name):
+    def extract_all(self, extract_path, apk_name, retain_collisions=False, retain_unsafe_paths=False):
         """
         Extracts all the contents of the APK.
 
@@ -522,11 +523,21 @@ class ZipEntry:
         :type extract_path: str
         :param apk_name: the name of the apk
         :type apk_name: str
+        :param retain_collisions: If True, rename and retain entries that cause file/directory collisions. If False, skip them.
+        :type retain_collisions: bool
+        :param retain_unsafe_paths: If True, retain entries with unsafe paths (absolute, drive prefix or '..') under the __unsafe_paths__ folder with a sanitized name. If False, skip them.
+        :type retain_unsafe_paths: bool
+        :return: The result of extract_all_files_from_central_directory: 0 on success, 1 on an error, 2 if the output directory already exists, 3 if some entries could not be extracted
+        :rtype: int
         """
         output_path = os.path.join(extract_path, apk_name)
-        if not extract_all_files_from_central_directory(self.zip, self.to_dict()["central_directory"],
-                                                        self.to_dict()["local_headers"], output_path):
+        result = extract_all_files_from_central_directory(self.zip, self.to_dict()["central_directory"],
+                                                          self.to_dict()["local_headers"], output_path,
+                                                          retain_collisions=retain_collisions,
+                                                          retain_unsafe_paths=retain_unsafe_paths)
+        if not result:
             logging.info(f"Extraction successful for: {apk_name}")
+        return result
 
 
 def print_headers_of_filename(cd_h_of_file, local_header_of_file):
@@ -544,12 +555,12 @@ def print_headers_of_filename(cd_h_of_file, local_header_of_file):
     pretty_print_header("CENTRAL DIRECTORY")
     for k in cd_h_of_file:
         if k == 'Relative offset of local file header' or k == 'Offset in the central directory header':
-            print(f"{k:40} : {hex(int(cd_h_of_file[k]))} | {cd_h_of_file[k]}")
+            print(f"{k:40} : {hex(int(cd_h_of_file[k]))} | {printable(cd_h_of_file[k])}")
         else:
-            print(f"{k:40} : {cd_h_of_file[k]}")
+            print(f"{k:40} : {printable(cd_h_of_file[k])}")
     pretty_print_header("LOCAL HEADER")
     for k in local_header_of_file:
-        print(f"{k:40} : {local_header_of_file[k]}")
+        print(f"{k:40} : {printable(local_header_of_file[k])}")
 
 
 def show_and_save_info_of_headers(entries, apk_name, header_type: str, export: bool, show: bool):

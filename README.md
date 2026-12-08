@@ -29,7 +29,8 @@ apkInspector offers a command line tool with the same name, with the following o
 
 ~~~~
 $ apkInspector -h
-usage: apkInspector [-h] [-apk APK] [-f FILENAME] [-ll] [-lc] [-la] [-e] [-x] [-xa] [-m] [-sm SPECIFY_MANIFEST] [-a] [-v]
+usage: apkInspector [-h] [-apk APK] [-f FILENAME] [-ll] [-lc] [-la] [-e] [-x] [-xa] [--retain-collisions]
+                    [--retain-unsafe-paths] [-m] [-sm SPECIFY_MANIFEST] [-a] [-v]
 
 apkInspector is a tool designed to provide detailed insights into the zip structure of APK files, offering the capability to extract content and decode the AndroidManifest.xml file.
 
@@ -43,7 +44,12 @@ options:
   -la, --list-all       List all files from both central directory and local headers
   -e, --export          Export to JSON. What you list from the other flags, will be exported
   -x, --extract         Attempt to extract the file specified by the -f flag
-  -xa, --extract-all    Attempt to extract all files detected in the central directory header
+  -xa, --extract-all    Attempt to extract all files detected in the central directory header. Entries that collide or
+                        have unsafe paths are skipped unless the matching --retain flag is given
+  --retain-collisions   With -xa, rename and keep entries that collide with an existing file instead of skipping them
+  --retain-unsafe-paths
+                        With -xa, keep entries whose path is absolute or contains ".." by writing them under the
+                        __unsafe_paths__ folder with a sanitized name, instead of skipping them
   -m, --manifest        Extract and decode the AndroidManifest.xml
   -sm SPECIFY_MANIFEST, --specify-manifest SPECIFY_MANIFEST
                         Pass an encoded AndroidManifest.xml file to be decoded
@@ -66,6 +72,8 @@ The library component of apkInspector is designed with extensibility in mind, al
    - Unknown compression methods
    - Compressed entry with empty filename
    - Filenames/Path collisions
+   - Unsafe entry paths that would escape the extraction directory
+   - Missing or unparsable AndroidManifest.xml
    - Unexpected starting signature of AndroidManifest.xml
    - Tampered StringCount value
    - Strings surpassing maximum length
