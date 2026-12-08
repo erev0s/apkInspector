@@ -2,6 +2,7 @@ import io
 import logging
 import struct
 
+from . import extract
 from .extract import extract_file_based_on_header_info, is_unsafe_entry_name
 from .headers import ZipEntry
 from .axml import ResChunkHeader, StringPoolType, XmlResourceMapType, XmlStartElement, ManifestStruct, ResXMLHeader, \
@@ -106,6 +107,8 @@ def zip_tampering_indicators(apk_file, strict: bool):
     if unsafe_paths:
         zip_tampering_indicators_dict['unsafe_paths'] = unsafe_paths
     
+    # Decompressing entries to find their actual compression method is bounded in total, like an extraction
+    checked_bytes = 0
     for key in common_keys:
         cd_entry = zipentry_dict["central_directory"][key]
         lh_entry = zipentry_dict["local_headers"][key]
@@ -115,10 +118,15 @@ def zip_tampering_indicators(apk_file, strict: bool):
         if lh_entry['compression_method'] not in [0, 8]:
             temp['local compression method'] = lh_entry['compression_method']
         if cd_entry['compression_method'] not in [0, 8] or lh_entry['compression_method'] not in [0, 8]:
-            indicator = \
-                extract_file_based_on_header_info(apk_file, lh_entry, cd_entry)[
-                    1]
-            temp['actual compression method'] = indicator
+            remaining = extract.MAX_TOTAL_EXTRACTED_SIZE - checked_bytes
+            if remaining <= 0:
+                temp['actual compression method'] = 'NOT_CHECKED'
+            else:
+                # At most one byte past the budget, which shows that the entry does not fit in it
+                data, indicator = extract_file_based_on_header_info(apk_file, lh_entry, cd_entry,
+                                                                    max_size=remaining + 1)
+                checked_bytes += len(data)
+                temp['actual compression method'] = indicator if len(data) <= remaining else 'NOT_CHECKED'
         df_keys = local_and_central_header_discrepancies(cd_entry, lh_entry, strict)
         if df_keys:
             temp['differing headers'] = df_keys

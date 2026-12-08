@@ -82,7 +82,40 @@ def _is_within_directory(base_dir, path):
     return inside and resolved_path != base_dir
 
 
-def extract_file_based_on_header_info(apk_file, local_header_info, central_directory_info):
+# Upper bound for the decompressed size of a single entry, whatever its headers declare. A crafted entry can inflate
+# to many gigabytes from a few megabytes (a zip bomb). Callers that need larger entries can raise it.
+MAX_DECOMPRESSED_SIZE = 1 << 30
+# Upper bound for everything one extraction (or one tampering analysis) may produce. Entries can overlap or declare
+# sizes larger than their data, so many small entries can otherwise add up to far more than the APK holds.
+MAX_TOTAL_EXTRACTED_SIZE = 4 << 30
+
+
+def _size_cap(max_size):
+    """The most bytes one entry may produce: MAX_DECOMPRESSED_SIZE, or max_size if that is smaller."""
+    return MAX_DECOMPRESSED_SIZE if max_size is None else max(0, min(max_size, MAX_DECOMPRESSED_SIZE))
+
+
+def _inflate_bounded(compressed_data, declared_size, name, cap=None):
+    """
+    Inflates a raw deflate stream, stopping at the declared uncompressed size (or cap, whichever is smaller). Android
+    rejects an entry that inflates beyond its declared size, so anything past it is not data the app can use. Raises
+    zlib.error for corrupt or truncated streams, like zlib.decompress.
+    """
+    cap = _size_cap(cap)
+    limit = cap if declared_size <= 0 else min(declared_size, cap)
+    d = zlib.decompressobj(-15)
+    data = d.decompress(compressed_data, limit)
+    if d.unconsumed_tail:
+        # The limit was reached. The rest of the input may only hold the end of the stream, which yields no output.
+        if d.decompress(d.unconsumed_tail, 1):
+            logging.warning(f"Entry {name!r} inflates beyond {limit} bytes, the output is truncated")
+            return data
+    if not d.eof:
+        raise zlib.error("Error -5 while decompressing data: incomplete or truncated stream")
+    return data
+
+
+def extract_file_based_on_header_info(apk_file, local_header_info, central_directory_info, max_size=None):
     """
     Extracts a single file from the apk_file based on the information provided from the offset and the header_info.
     It takes into account that the compression method provided might not be STORED or DEFLATED! The returned
@@ -96,7 +129,9 @@ def extract_file_based_on_header_info(apk_file, local_header_info, central_direc
     :type local_header_info: dict
     :param central_directory_info: The central directory entry for that specific filename
     :type central_directory_info: dict
-    :return: Returns the actual extracted data for that file along with an indication of whether a static analysis evasion technique was used or not.
+    :param max_size: Optional lower limit than MAX_DECOMPRESSED_SIZE on how many bytes to produce, e.g. what is left of a total budget. Longer data is cut at this size.
+    :type max_size: int
+    :return: Returns the actual extracted data for that file along with an indication of whether a static analysis evasion technique was used or not. Deflated data is cut at the largest declared uncompressed size, and never exceeds MAX_DECOMPRESSED_SIZE (or max_size).
     :rtype: set(bytes, str)
     """
     filename_length = local_header_info["file_name_length"]
@@ -113,17 +148,18 @@ def extract_file_based_on_header_info(apk_file, local_header_info, central_direc
     local_header_size = 30  # Size of the local header in bytes
     offset = central_directory_info["relative_offset_of_local_file_header"]
     apk_file.seek(offset + local_header_size + filename_length + extra_field_length)
+    declared_size = max(local_header_info["uncompressed_size"], central_directory_info["uncompressed_size"])
+    cap = _size_cap(max_size)
     if compression_method == 0:  # Stored (no compression)
-        uncompressed_data = apk_file.read(uncompressed_size)
+        uncompressed_data = apk_file.read(min(uncompressed_size, cap))
         extracted_data = uncompressed_data
         indicator = 'STORED'
     elif compression_method == 8:
         compressed_data = apk_file.read(compressed_size)
-        # -15 for windows size due to raw stream with no header or trailer
-        extracted_data = zlib.decompress(compressed_data, -15)
+        extracted_data = _inflate_bounded(compressed_data, declared_size, central_directory_info.get("filename"), cap)
         indicator = 'DEFLATED'
     elif compressed_size == uncompressed_size:
-        compressed_data = apk_file.read(uncompressed_size)
+        compressed_data = apk_file.read(min(uncompressed_size, cap))
         extracted_data = compressed_data
         indicator = 'STORED_TAMPERED'
     else:
@@ -131,14 +167,21 @@ def extract_file_based_on_header_info(apk_file, local_header_info, central_direc
         try:
             compressed_data = apk_file.read(compressed_size)
             c_obj = zlib.decompressobj(-15)
-            extracted_data = c_obj.decompress(compressed_data)
-            if not c_obj.eof or c_obj.unused_data or c_obj.unconsumed_tail:
+            limit = cap if declared_size <= 0 else min(declared_size, cap)
+            extracted_data = c_obj.decompress(compressed_data, limit)
+            # Output stopped by the size cap (not by the declared size) is valid deflate data that was cut short
+            capped = (limit == cap and len(extracted_data) >= cap and bool(c_obj.unconsumed_tail)
+                      and bool(c_obj.decompress(c_obj.unconsumed_tail, 1)))
+            if capped:
+                logging.warning(f"Entry {central_directory_info.get('filename')!r} inflates beyond {cap} bytes, "
+                                f"the output is truncated")
+            elif not c_obj.eof or c_obj.unused_data or c_obj.unconsumed_tail:
                 raise ValueError("Invalid or non-pure deflate")
             indicator = 'DEFLATED_TAMPERED'
         except Exception as e:
             logging.debug(e)
             apk_file.seek(cur_loc)
-            compressed_data = apk_file.read(uncompressed_size)
+            compressed_data = apk_file.read(min(uncompressed_size, cap))
             extracted_data = compressed_data
             indicator = 'STORED_TAMPERED'
     return extracted_data, indicator
@@ -165,10 +208,11 @@ def extract_all_files_from_central_directory(apk_file, central_directory_entries
     :type retain_collisions: bool
     :param retain_unsafe_paths: If True, retain entries with unsafe paths by writing them under the __unsafe_paths__ folder of output_dir with a sanitized name (see sanitize_entry_name), adding a random suffix if that name is taken. If False, skip them.
     :type retain_unsafe_paths: bool
-    :return: Returns 0 if no errors, 1 if an exception, 2 if the output directory already exists and 3 if the extraction finished but some entries could not be extracted or written (corrupt data, a name the filesystem refuses). Entries skipped on purpose (unsafe paths, collisions) do not count as errors.
+    :return: Returns 0 if no errors, 1 if an exception, 2 if the output directory already exists and 3 if the extraction finished but some entries could not be extracted or written (corrupt data, a name the filesystem refuses, or the MAX_TOTAL_EXTRACTED_SIZE limit reached). Entries skipped on purpose (unsafe paths, collisions) do not count as errors.
     :rtype: int
     """
     failed_entries = 0
+    total_extracted = 0
     try:
         # Check if the output directory already exists
         if os.path.exists(output_dir):
@@ -193,16 +237,12 @@ def extract_all_files_from_central_directory(apk_file, central_directory_entries
                 modified_filename = f"{UNSAFE_PATHS_DIR}/{sanitized}"
                 logging.warning(f"Unsafe path detected for {filename!r}, retaining it as {modified_filename!r}")
 
-            # Extract the file using the local header information
-            try:
-                extracted_data = \
-                    extract_file_based_on_header_info(apk_file, local_header_entries[filename], cd_header_info)[0]
-            except Exception as e:
-                # A corrupt entry (e.g. invalid deflate data, no local header) must not abort the extraction
-                logging.warning(f"Could not extract entry {filename!r}, skipping entry: {e}")
+            if total_extracted >= MAX_TOTAL_EXTRACTED_SIZE:
+                logging.warning(f"Extraction size limit of {MAX_TOTAL_EXTRACTED_SIZE} bytes reached, "
+                                f"skipping entry {filename!r}")
                 failed_entries += 1
                 continue
-            
+
             # Check for file/directory collisions and rename if necessary
             path_components = modified_filename.split('/')
             collision_detected = False
@@ -236,6 +276,26 @@ def extract_all_files_from_central_directory(apk_file, central_directory_entries
                 logging.warning(f"Collision detected for {filename}, the target already exists, "
                                 f"renaming to {modified_filename}")
             
+            # Extract the file using the local header information. Collisions are checked first, so that no work is
+            # spent on entries that are skipped, and the entry may produce at most one byte more than what is left of
+            # the total budget: that byte shows the entry does not fit, without decompressing the rest of it.
+            remaining = MAX_TOTAL_EXTRACTED_SIZE - total_extracted
+            try:
+                extracted_data = extract_file_based_on_header_info(apk_file, local_header_entries[filename],
+                                                                   cd_header_info, max_size=remaining + 1)[0]
+            except Exception as e:
+                # A corrupt entry (e.g. invalid deflate data, no local header) must not abort the extraction
+                logging.warning(f"Could not extract entry {filename!r}, skipping entry: {e}")
+                failed_entries += 1
+                continue
+            # Count everything decompressed, written or not, so the limit bounds the work as well as the output
+            total_extracted += len(extracted_data)
+            if len(extracted_data) > remaining:
+                logging.warning(f"Entry {filename!r} would exceed the extraction size limit of "
+                                f"{MAX_TOTAL_EXTRACTED_SIZE} bytes, skipping entry")
+                failed_entries += 1
+                continue
+
             # Construct the output file path
             output_path = os.path.join(output_dir, modified_filename)
             try:
