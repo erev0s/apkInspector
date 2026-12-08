@@ -7,7 +7,7 @@ from apkInspector import __version__ as version
 from apkInspector.extract import extract_file_based_on_header_info, extract_all_files_from_central_directory, \
     flat_entry_name
 from apkInspector.headers import print_headers_of_filename, ZipEntry, show_and_save_info_of_headers
-from apkInspector.helpers import save_data_to_file, pretty_print_header
+from apkInspector.helpers import save_data_to_file, pretty_print_header, open_new_file
 from apkInspector.indicators import apk_tampering_check
 from apkInspector.axml import get_manifest
 
@@ -43,7 +43,7 @@ def decode_manifest_to_file(raw_manifest, source):
     except Exception as e:
         print(f"Could not decode the AndroidManifest.xml of {source}: {error_name(e)}: {e}")
         return False
-    with open("decoded_AndroidManifest.xml", "w", encoding="utf-8") as xml_file:
+    with open_new_file("decoded_AndroidManifest.xml", "w", encoding="utf-8") as xml_file:
         xml_file.write(manifest)
     print("AndroidManifest was saved as: decoded_AndroidManifest.xml")
     return True

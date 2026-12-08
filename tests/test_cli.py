@@ -9,6 +9,7 @@ import zipfile
 from unittest import mock
 
 import apkInspectorCLI.main as cli
+from apkInspector.headers import ZipEntry
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 VALID_APK = os.path.join(TEST_DIR, 'res', 'minimal_orig.apk')
@@ -154,6 +155,59 @@ class CliTestCase(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn('Could not extract bad.txt from corrupt.apk: zlib.error', out)
         self.assertFalse(os.path.exists('EXTRACTED_bad.txt'))
+
+    def make_trap(self, name, kind='symlink'):
+        """Puts a link named name in the current directory, pointing at a victim file outside it."""
+        victim = self._tmp.name + '_victim'
+        with open(victim, 'w') as f:
+            f.write('original')
+        self.addCleanup(os.remove, victim)
+        try:
+            (os.symlink if kind == 'symlink' else os.link)(victim, name)
+        except (OSError, NotImplementedError) as e:
+            self.skipTest(f'cannot create a {kind} here: {e}')
+        return victim
+
+    def assert_untouched(self, victim, name):
+        with open(victim) as f:
+            self.assertEqual(f.read(), 'original')
+        self.assertFalse(os.path.islink(name))
+
+    def test_single_file_does_not_write_through_symlink(self):
+        write_zip('a.apk', [('safe.txt', b'data')])
+        victim = self.make_trap('EXTRACTED_safe.txt')
+        code, out = self.run_cli('-apk', 'a.apk', '-f', 'safe.txt', '-x')
+        self.assertFalse(code)
+        self.assert_untouched(victim, 'EXTRACTED_safe.txt')
+        with open('EXTRACTED_safe.txt', 'rb') as f:
+            self.assertEqual(f.read(), b'data')
+
+    def test_single_file_does_not_write_through_hardlink(self):
+        write_zip('a.apk', [('safe.txt', b'data')])
+        victim = self.make_trap('EXTRACTED_safe.txt', 'hardlink')
+        self.run_cli('-apk', 'a.apk', '-f', 'safe.txt', '-x')
+        self.assert_untouched(victim, 'EXTRACTED_safe.txt')
+
+    def test_read_save_does_not_write_through_symlink(self):
+        write_zip('a.apk', [('safe.txt', b'data')])
+        victim = self.make_trap('EXTRACTED_safe.txt')
+        with open('a.apk', 'rb') as f:
+            ZipEntry.parse(f).read('safe.txt', save=True)
+        self.assert_untouched(victim, 'EXTRACTED_safe.txt')
+
+    def test_decoded_manifest_does_not_write_through_symlink(self):
+        victim = self.make_trap('decoded_AndroidManifest.xml')
+        code, out = self.run_cli('-apk', VALID_APK, '-m')
+        self.assertFalse(code)
+        self.assert_untouched(victim, 'decoded_AndroidManifest.xml')
+
+    def test_json_export_does_not_write_through_symlink(self):
+        shutil.copy(VALID_APK, 'good.apk')
+        victim = self.make_trap('good_central_header.json')
+        self.run_cli('-apk', 'good.apk', '-lc', '-e')
+        self.assert_untouched(victim, 'good_central_header.json')
+        with open('good_central_header.json') as f:
+            self.assertIn('AndroidManifest.xml', f.read())
 
     def test_specify_manifest_unparsable(self):
         with open('bad.bin', 'wb') as f:

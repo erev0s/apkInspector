@@ -1,4 +1,5 @@
 import json
+import os
 
 
 def pretty_print_header(header_text, width=50, char='-'):
@@ -17,6 +18,28 @@ def pretty_print_header(header_text, width=50, char='-'):
     print(formatted_header)
 
 
+def open_new_file(filename, mode='wb', encoding=None):
+    """
+    Opens filename for writing as a brand new file. Whatever was at that name before is removed first, so a symbolic
+    or hard link that someone placed there is replaced, never written through. If something appears at the name again
+    before the file is created, opening fails instead of following it.
+
+    :param filename: the file to write
+    :type filename: str
+    :param mode: 'wb' or 'w'
+    :type mode: str
+    :param encoding: the text encoding, for mode 'w'
+    :type encoding: str
+    :return: the open file object
+    """
+    try:
+        os.unlink(filename)
+    except FileNotFoundError:
+        pass
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)
+    return os.fdopen(os.open(filename, flags, 0o666), mode, encoding=encoding)
+
+
 def save_data_to_file(filename, data):
     """
     Write data to file
@@ -29,7 +52,7 @@ def save_data_to_file(filename, data):
     :rtype: bool
     """
     try:
-        with open(filename, 'wb') as output_file:
+        with open_new_file(filename, 'wb') as output_file:
             output_file.write(data)
         print(f"Data saved to {filename}")
         return True
@@ -47,7 +70,7 @@ def save_to_json(filename, dictionary):
     :param dictionary: the dictionary to be saved as JSON
     :type dictionary: dict
     """
-    with open(filename, "w") as h_file:
+    with open_new_file(filename, "w") as h_file:
         json.dump(dictionary, h_file, indent=4)
 
 
