@@ -115,6 +115,62 @@ def _inflate_bounded(compressed_data, declared_size, name, cap=None):
     return data
 
 
+# Writing relative to open directory handles (POSIX) keeps every write inside the output directory even if someone
+# changes the directory tree while the extraction runs. Python offers no equivalent on Windows, where the path-based
+# fallback is used instead: it checks each target with realpath before writing, but another local user who can write
+# inside the output directory could still swap a folder for a junction between that check and the write. Extract into
+# a directory that only you can write to.
+_CAN_WRITE_BENEATH = (os.open in os.supports_dir_fd and os.mkdir in os.supports_dir_fd
+                      and hasattr(os, 'O_NOFOLLOW') and hasattr(os, 'O_DIRECTORY'))
+
+
+def _write_beneath(base_fd, relative_path, data):
+    """
+    Writes data to relative_path below the directory open as base_fd. Each directory is created and opened relative to
+    its parent without following symbolic links, and the file is created new (never through a link, never over an
+    existing file), so the file cannot land outside base_fd even if the tree changes concurrently.
+    """
+    parts = _path_parts(relative_path)
+    fd = _open_dirs_beneath(base_fd, parts[:-1])
+    try:
+        file_fd = os.open(parts[-1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666, dir_fd=fd)
+    finally:
+        os.close(fd)
+    with os.fdopen(file_fd, 'wb') as output_file:
+        output_file.write(data)
+
+
+def _make_dirs_beneath(base_fd, relative_path):
+    """Creates the directory relative_path below base_fd, the same way _write_beneath creates parent directories."""
+    os.close(_open_dirs_beneath(base_fd, _path_parts(relative_path)))
+
+
+def _path_parts(relative_path):
+    parts = [p for p in relative_path.split('/') if p not in ('', '.')]
+    if not parts or '..' in parts:
+        raise ValueError(f"Refusing to write {relative_path!r}")
+    return parts
+
+
+def _open_dirs_beneath(base_fd, parts):
+    """Creates (if needed) and opens each directory in parts below base_fd without following symbolic links."""
+    dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.dup(base_fd)
+    try:
+        for part in parts:
+            try:
+                os.mkdir(part, 0o777, dir_fd=fd)
+            except FileExistsError:
+                pass
+            next_fd = os.open(part, dir_flags, dir_fd=fd)
+            os.close(fd)
+            fd = next_fd
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
 def extract_file_based_on_header_info(apk_file, local_header_info, central_directory_info, max_size=None):
     """
     Extracts a single file from the apk_file based on the information provided from the offset and the header_info.
@@ -208,19 +264,49 @@ def extract_all_files_from_central_directory(apk_file, central_directory_entries
     :type retain_collisions: bool
     :param retain_unsafe_paths: If True, retain entries with unsafe paths by writing them under the __unsafe_paths__ folder of output_dir with a sanitized name (see sanitize_entry_name), adding a random suffix if that name is taken. If False, skip them.
     :type retain_unsafe_paths: bool
-    :return: Returns 0 if no errors, 1 if an exception, 2 if the output directory already exists and 3 if the extraction finished but some entries could not be extracted or written (corrupt data, a name the filesystem refuses, or the MAX_TOTAL_EXTRACTED_SIZE limit reached). Entries skipped on purpose (unsafe paths, collisions) do not count as errors.
+    :return: Returns 0 if no errors, 1 if an exception, 2 if the output directory already exists and 3 if the extraction finished but some entries could not be extracted or written (corrupt data, a name the filesystem refuses, or the MAX_TOTAL_EXTRACTED_SIZE limit reached). An output directory that is replaced while it is being created also gives 1. Entries skipped on purpose (unsafe paths, collisions) do not count as errors.
     :rtype: int
     """
     failed_entries = 0
     total_extracted = 0
     try:
-        # Check if the output directory already exists
-        if os.path.exists(output_dir):
+        # Check if the output directory already exists (a dangling symbolic link counts too)
+        if os.path.lexists(output_dir):
             print("Extraction aborted. Output directory already exists.")
             return 2
-        # Create the output directory or overwrite if it already exists
-        os.makedirs(output_dir, exist_ok=True)
+        # Create the parent directories, then the output directory itself with mkdir, which fails if anything
+        # (such as a symbolic link planted by another process) appeared at that name since the check above.
+        output_dir = os.path.abspath(output_dir)
+        parent_dir, dir_name = os.path.split(output_dir)
+        os.makedirs(parent_dir, exist_ok=True)
+        try:
+            if _CAN_WRITE_BENEATH:
+                # Create and open the output directory relative to its opened parent, so that both steps reach the
+                # same, newly created directory even if a symbolic link in the parent path is switched meanwhile.
+                parent_fd = os.open(parent_dir, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.mkdir(dir_name, 0o777, dir_fd=parent_fd)
+                    base_fd = os.open(dir_name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+                finally:
+                    os.close(parent_fd)
+            else:
+                os.mkdir(output_dir)
+                base_fd = None
+        except FileExistsError:
+            print("Extraction aborted. Output directory already exists.")
+            return 2
         base_dir = os.path.normcase(os.path.realpath(output_dir))
+        if base_fd is not None:
+            # The path checks below use base_dir, so it must name the directory that was just created
+            created, named = os.fstat(base_fd), os.stat(base_dir)
+            if (created.st_dev, created.st_ino) != (named.st_dev, named.st_ino):
+                os.close(base_fd)
+                print("Extraction aborted. Output directory was replaced while it was being created.")
+                return 1
+    except Exception as e:
+        print(f"Error extracting files: {e}")
+        return 1
+    try:
         # Iterate over central directory entries
         for filename, cd_header_info in central_directory_entries.items():
             if not filename:
@@ -235,7 +321,29 @@ def extract_all_files_from_central_directory(apk_file, central_directory_entries
                     logging.warning(f"Unsafe path detected for {filename!r}, skipping entry")
                     continue
                 modified_filename = f"{UNSAFE_PATHS_DIR}/{sanitized}"
+                if filename.endswith(('/', '\\')):
+                    modified_filename += '/'
                 logging.warning(f"Unsafe path detected for {filename!r}, retaining it as {modified_filename!r}")
+
+            if modified_filename.endswith('/'):
+                # A directory entry: create the directory, there is no data to write
+                dir_path = os.path.join(output_dir, modified_filename)
+                if os.path.lexists(dir_path.rstrip('/')) and not os.path.isdir(dir_path.rstrip('/')):
+                    logging.warning(f"Collision detected for {filename!r}, a file exists where the directory goes, "
+                                    f"skipping entry")
+                    continue
+                try:
+                    if not _is_within_directory(base_dir, dir_path):
+                        logging.warning(f"Entry {filename!r} resolves outside the output directory, skipping entry")
+                        continue
+                    if base_fd is not None:
+                        _make_dirs_beneath(base_fd, modified_filename)
+                    else:
+                        os.makedirs(dir_path, exist_ok=True)
+                except (OSError, ValueError) as e:
+                    logging.warning(f"Could not create directory {filename!r}, skipping entry: {e}")
+                    failed_entries += 1
+                continue
 
             if total_extracted >= MAX_TOTAL_EXTRACTED_SIZE:
                 logging.warning(f"Extraction size limit of {MAX_TOTAL_EXTRACTED_SIZE} bytes reached, "
@@ -303,11 +411,14 @@ def extract_all_files_from_central_directory(apk_file, central_directory_entries
                 if not _is_within_directory(base_dir, output_path):
                     logging.warning(f"Entry {filename!r} resolves outside the output directory, skipping entry")
                     continue
-                # Create directories if necessary
-                os.makedirs(os.path.dirname(output_path), exist_ok=True)
-                # Write the extracted data to the output file
-                with open(output_path, 'wb') as output_file:
-                    output_file.write(extracted_data)
+                if base_fd is not None:
+                    _write_beneath(base_fd, modified_filename, extracted_data)
+                else:
+                    # Create directories if necessary
+                    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+                    # Write the extracted data to the output file
+                    with open(output_path, 'wb') as output_file:
+                        output_file.write(extracted_data)
             except (OSError, ValueError) as e:
                 # A name this filesystem refuses (too long, reserved characters, ...) must not abort the extraction
                 logging.warning(f"Could not write entry {filename!r}, skipping entry: {e}")
@@ -319,3 +430,6 @@ def extract_all_files_from_central_directory(apk_file, central_directory_entries
     except Exception as e:
         print(f"Error extracting files: {e}")
         return 1
+    finally:
+        if base_fd is not None:
+            os.close(base_fd)

@@ -86,7 +86,7 @@ class ExtractPathTestCase(unittest.TestCase):
         self.assertEqual(outside - {'w1/w2/CaseProbe'}, {'w1/w2/victim.txt'})
         # no directory either, not even an empty one
         outside_dirs = {d for d in list_dirs(self.root) if d != 'w1/w2/out' and not d.startswith('w1/w2/out/')}
-        self.assertEqual(outside_dirs, {'w1', 'w1/w2'})
+        self.assertEqual(outside_dirs - {'elsewhere'}, {'w1', 'w1/w2'})
         with open(self.victim) as f:
             self.assertEqual(f.read(), 'original')
 
@@ -249,6 +249,103 @@ class ExtractPathTestCase(unittest.TestCase):
         self.assertEqual(list_files(self.out), {'A.txt'})
         with open(os.path.join(self.out, 'A.txt'), 'rb') as f:
             self.assertEqual(f.read(), b'upper')
+
+    def test_directory_swapped_for_symlink_during_extraction(self):
+        # A concurrent process replaces a checked directory with a symlink between the path check and the write.
+        import apkInspector.extract as extract
+        if not extract._CAN_WRITE_BENEATH:
+            self.skipTest('no dir_fd support on this platform')
+        elsewhere = os.path.join(self.root, 'elsewhere')
+        os.mkdir(elsewhere)
+        real_check = extract._is_within_directory
+
+        def check_then_swap(base_dir, path):
+            result = real_check(base_dir, path)
+            if path.endswith('second.txt'):
+                shutil.rmtree(os.path.join(self.out, 'd'))
+                os.symlink(elsewhere, os.path.join(self.out, 'd'))
+            return result
+
+        with mock.patch.object(extract, '_is_within_directory', check_then_swap):
+            rc = self.extract([('d/first.txt', b'1'), ('d/second.txt', b'2')])
+        self.assertEqual(rc, 3)
+        self.assertEqual(os.listdir(elsewhere), [])
+
+    def test_directory_entries_create_directories(self):
+        import apkInspector.extract as extract
+        for beneath in (True, False):
+            for kwargs in ({}, {'retain_collisions': True}, {'retain_collisions': True, 'retain_unsafe_paths': True}):
+                if os.path.exists(self.out):
+                    shutil.rmtree(self.out)
+                with mock.patch.object(extract, '_CAN_WRITE_BENEATH', beneath and extract._CAN_WRITE_BENEATH):
+                    rc = self.extract([('d/', b''), ('d/a.txt', b'a'), ('e/f/a.txt', b'b'), ('e/', b''),
+                                       ('empty/', b'')], **kwargs)
+                self.assertEqual(rc, 0, (beneath, kwargs))
+                self.assertEqual(list_files(self.out), {'d/a.txt', 'e/f/a.txt'}, (beneath, kwargs))
+                self.assertTrue(os.path.isdir(os.path.join(self.out, 'empty')))
+
+    def test_unsafe_directory_entry_retained_as_directory(self):
+        rc = self.extract([('../x/', b''), ('../x/a.txt', b'a')], retain_unsafe_paths=True)
+        self.assertEqual(rc, 0)
+        self.assertEqual(list_files(self.out), {UNSAFE_PATHS_DIR + '/x/a.txt'})
+
+    def test_output_directory_swapped_for_symlink_before_creation(self):
+        # Another process plants a symlink at the output directory between the existence check and its creation.
+        elsewhere = os.path.join(self.root, 'elsewhere')
+        os.mkdir(elsewhere)
+        real_makedirs = os.makedirs
+
+        def makedirs_then_plant(path, *args, **kwargs):
+            real_makedirs(path, *args, **kwargs)
+            if not os.path.lexists(self.out):
+                os.symlink(elsewhere, self.out)
+
+        try:
+            os.symlink(elsewhere, os.path.join(self.root, 'probe'))
+        except (OSError, NotImplementedError) as e:
+            self.skipTest(f'cannot create symlinks here: {e}')
+        with mock.patch('os.makedirs', makedirs_then_plant):
+            rc = self.extract([('safe.txt', b'x')])
+        self.assertEqual(rc, 2)
+        self.assertEqual(os.listdir(elsewhere), [])
+
+    def test_parent_symlink_switched_while_creating_output_directory(self):
+        # The output path goes through a symlinked parent, which another process points elsewhere right after the
+        # output directory is created there. The extraction must not continue in a directory it did not create.
+        import apkInspector.extract as extract
+        if not extract._CAN_WRITE_BENEATH:
+            self.skipTest('no dir_fd support on this platform')
+        first, second = os.path.join(self.root, 'first'), os.path.join(self.root, 'second')
+        os.makedirs(os.path.join(second, 'out'))  # prepared by the other process
+        os.mkdir(first)
+        link = os.path.join(self.root, 'link')
+        os.symlink(first, link)
+        real_mkdir, switched = os.mkdir, []
+
+        def mkdir_then_switch(path, *args, **kwargs):
+            real_mkdir(path, *args, **kwargs)
+            if not switched and os.path.basename(path) == 'out':
+                switched.append(True)
+                os.remove(link)
+                os.symlink(second, link)
+
+        apk = build_zip([('safe.txt', b'x')])
+        d = ZipEntry.parse(apk).to_dict()
+        with mock.patch('os.mkdir', mkdir_then_switch):
+            rc = extract_all_files_from_central_directory(apk, d['central_directory'], d['local_headers'],
+                                                          os.path.join(link, 'out'))
+        self.assertTrue(switched)
+        self.assertEqual(rc, 1)
+        self.assertEqual(os.listdir(os.path.join(second, 'out')), [])
+        self.assertEqual(os.listdir(os.path.join(first, 'out')), [])
+
+    def test_existing_dangling_symlink_counts_as_existing(self):
+        try:
+            os.symlink(os.path.join(self.root, 'missing'), self.out)
+        except (OSError, NotImplementedError) as e:
+            self.skipTest(f'cannot create symlinks here: {e}')
+        self.assertEqual(self.extract([('safe.txt', b'x')]), 2)
+        self.assertFalse(os.path.exists(os.path.join(self.root, 'missing')))
 
     def test_zipentry_extract_all(self):
         apk = build_zip(self.hostile_entries())
