@@ -11,7 +11,7 @@ setup(
                 'file.',
     url='https://github.com/erev0s/apkInspector',
     packages=find_packages(),
-    python_requires='>=3.5',
+    python_requires='>=3.6',
     entry_points={
         'console_scripts': [
             'apkInspector=apkInspectorCLI.main:main',
