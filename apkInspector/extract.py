@@ -147,7 +147,7 @@ def extract_all_files_from_central_directory(apk_file, central_directory_entries
     :type local_header_entries: dict
     :param output_dir: The output directory where to save the files.
     :type output_dir: str
-    :param retain_collisions: If True, rename and retain entries that cause file/directory collisions. If False, skip them.
+    :param retain_collisions: If True, rename and retain entries that cause collisions: a file where a directory is needed, or a target that an earlier entry already wrote (e.g. 'A.txt' and 'a.txt' on a case-insensitive filesystem). If False, skip them.
     :type retain_collisions: bool
     :param retain_unsafe_paths: If True, retain entries with unsafe paths by writing them under the __unsafe_paths__ folder of output_dir with a sanitized name (see sanitize_entry_name), adding a random suffix if that name is taken. If False, skip them.
     :type retain_unsafe_paths: bool
@@ -203,11 +203,17 @@ def extract_all_files_from_central_directory(apk_file, central_directory_entries
             if collision_detected and not retain_collisions:
                 continue
 
-            # A retained unsafe entry may sanitize to a name already written, e.g. '../a.txt' and '../../a.txt'.
-            # Never overwrite in that case.
-            if unsafe_path:
-                while os.path.exists(os.path.join(output_dir, modified_filename)):
+            # Never overwrite what an earlier entry wrote. The target can already exist when two names map to the
+            # same path: 'A.txt' and 'a.txt' on a case-insensitive filesystem (Windows, macOS), 'a/b' and 'a//b' or
+            # 'a/./b', a file 'a' after an entry 'a/b', or a retained unsafe entry whose sanitized name is taken.
+            if os.path.lexists(os.path.join(output_dir, modified_filename)):
+                if not (retain_collisions or unsafe_path):
+                    logging.warning(f"Collision detected for {filename}, the target already exists, skipping entry")
+                    continue
+                while os.path.lexists(os.path.join(output_dir, modified_filename)):
                     modified_filename = f"{modified_filename}__collision__{random.randint(10000, 99999)}"
+                logging.warning(f"Collision detected for {filename}, the target already exists, "
+                                f"renaming to {modified_filename}")
             
             # Construct the output file path
             output_path = os.path.join(output_dir, modified_filename)

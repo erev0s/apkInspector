@@ -1,5 +1,6 @@
 import io
 import os
+import shutil
 import tempfile
 import unittest
 import zipfile
@@ -62,7 +63,7 @@ class ExtractPathTestCase(unittest.TestCase):
 
     def assert_nothing_outside(self):
         outside = {f for f in list_files(self.root) if not f.startswith('w1/w2/out/')}
-        self.assertEqual(outside, {'w1/w2/victim.txt'})
+        self.assertEqual(outside - {'w1/w2/CaseProbe'}, {'w1/w2/victim.txt'})
         with open(self.victim) as f:
             self.assertEqual(f.read(), 'original')
 
@@ -155,6 +156,48 @@ class ExtractPathTestCase(unittest.TestCase):
         with mock.patch('apkInspector.extract.is_unsafe_entry_name', return_value=False):
             self.assertEqual(self.extract(self.hostile_entries()), 0)
         self.assert_nothing_outside()
+
+    def test_same_target_not_overwritten(self):
+        entries = [('a/b.txt', b'first'), ('a//b.txt', b'second'), ('a/./b.txt', b'third')]
+        self.assertEqual(self.extract(entries), 0)
+        self.assertEqual(list_files(self.out), {'a/b.txt'})
+        with open(os.path.join(self.out, 'a', 'b.txt'), 'rb') as f:
+            self.assertEqual(f.read(), b'first')
+
+    def test_same_target_retained(self):
+        entries = [('a/b.txt', b'first'), ('a//b.txt', b'second'), ('a/./b.txt', b'third')]
+        self.assertEqual(self.extract(entries, retain_collisions=True), 0)
+        files = list_files(self.out)
+        self.assertEqual(len(files), 3)
+        contents = set()
+        for f in files:
+            with open(os.path.join(self.out, f), 'rb') as fh:
+                contents.add(fh.read())
+        self.assertEqual(contents, {b'first', b'second', b'third'})
+
+    def test_file_after_directory_does_not_abort(self):
+        entries = [('a/b.txt', b'nested'), ('a', b'file'), ('last.txt', b'last')]
+        self.assertEqual(self.extract(entries), 0)
+        self.assertEqual(list_files(self.out), {'a/b.txt', 'last.txt'})
+        self.assertEqual(self.extract_again(entries, retain_collisions=True), 0)
+        files = list_files(self.out)
+        self.assertEqual(len(files), 3)
+        self.assertTrue(any(f.startswith('a__collision__') for f in files))
+
+    def extract_again(self, entries, **kwargs):
+        shutil.rmtree(self.out)
+        return self.extract(entries, **kwargs)
+
+    def test_case_insensitive_filesystem(self):
+        probe = os.path.join(self.work, 'CaseProbe')
+        open(probe, 'w').close()
+        if not os.path.exists(probe.lower()):
+            self.skipTest('filesystem is case-sensitive')
+        entries = [('A.txt', b'upper'), ('a.txt', b'lower')]
+        self.assertEqual(self.extract(entries), 0)
+        self.assertEqual(list_files(self.out), {'A.txt'})
+        with open(os.path.join(self.out, 'A.txt'), 'rb') as f:
+            self.assertEqual(f.read(), b'upper')
 
     def test_zipentry_extract_all(self):
         apk = build_zip(self.hostile_entries())
