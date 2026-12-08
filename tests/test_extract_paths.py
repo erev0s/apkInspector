@@ -7,7 +7,7 @@ import zipfile
 from unittest import mock
 
 from apkInspector.extract import extract_all_files_from_central_directory, is_unsafe_entry_name, \
-    sanitize_entry_name, flat_entry_name, UNSAFE_PATHS_DIR
+    sanitize_entry_name, flat_entry_name, is_unsafe_on_windows, UNSAFE_PATHS_DIR
 from apkInspector.headers import ZipEntry
 from apkInspector.indicators import zip_tampering_indicators, apk_tampering_check
 
@@ -339,6 +339,22 @@ class ExtractPathTestCase(unittest.TestCase):
         self.assertEqual(os.listdir(os.path.join(second, 'out')), [])
         self.assertEqual(os.listdir(os.path.join(first, 'out')), [])
 
+    def test_backslash_directory_entry_on_windows(self):
+        import apkInspector.extract as extract
+        # built from raw bytes: zipfile itself turns '\\' into '/' when it runs on Windows
+        names = ['folder\x02', 'folder\x02a.txt', 'b\x02c\x02']
+        raw = build_zip([(n, b'a' if n.endswith('.txt') else b'') for n in names]).getvalue()
+        for n in names:
+            raw = raw.replace(n.encode(), n.replace('\x02', '\\').encode())
+        apk = io.BytesIO(raw)
+        d = ZipEntry.parse(apk).to_dict()
+        self.assertIn('folder\\', d['central_directory'])
+        with mock.patch.object(extract, '_ON_WINDOWS', True):
+            rc = extract_all_files_from_central_directory(apk, d['central_directory'], d['local_headers'], self.out)
+        self.assertEqual(rc, 0)
+        self.assertEqual(list_files(self.out), {'folder/a.txt'})
+        self.assertEqual(list_dirs(self.out), {'folder', 'b', 'b/c'})
+
     def test_existing_dangling_symlink_counts_as_existing(self):
         try:
             os.symlink(os.path.join(self.root, 'missing'), self.out)
@@ -346,6 +362,39 @@ class ExtractPathTestCase(unittest.TestCase):
             self.skipTest(f'cannot create symlinks here: {e}')
         self.assertEqual(self.extract([('safe.txt', b'x')]), 2)
         self.assertFalse(os.path.exists(os.path.join(self.root, 'missing')))
+
+    def test_is_unsafe_on_windows(self):
+        for name in ('d/base.bin:hidden', 'a::$DATA', 'CON', 'con.txt', 'd/NUL', 'COM1.log', 'LPT9', 'x.', 'x ',
+                     'CONOUT$', 'conin$.txt', 'd/CONOUT$', 'COM0', 'lpt0.log', 'COM\u00b9',
+                     'd/x./y', 'a<b', 'a|b', 'a?b', 'a*b', 'a"b', 'a\x01b'):
+            self.assertTrue(is_unsafe_on_windows(name), name)
+        for name in ('res/raw/a.txt', 'classes.dex', 'CONFIG.txt', 'console', 'COM10', 'a.b.c', '.hidden', 'dir/'):
+            self.assertFalse(is_unsafe_on_windows(name), name)
+
+    def test_windows_names_on_windows(self):
+        import apkInspector.extract as extract
+        entries = [('d/base.bin', b'base'), ('d/base.bin:hidden', b'stream'), ('CON.txt', b'c'), ('trail. ', b't')]
+        with mock.patch.object(extract, '_ON_WINDOWS', True):
+            self.assertEqual(self.extract(entries), 0)
+            self.assertEqual(list_files(self.out), {'d/base.bin'})
+            shutil.rmtree(self.out)
+            self.assertEqual(self.extract(entries, retain_unsafe_paths=True), 0)
+        self.assertEqual(list_files(self.out), {'d/base.bin', UNSAFE_PATHS_DIR + '/d/base.bin_hidden',
+                                                UNSAFE_PATHS_DIR + '/_CON.txt', UNSAFE_PATHS_DIR + '/trail'})
+
+    def test_windows_names_untouched_elsewhere(self):
+        import apkInspector.extract as extract
+        if os.name == 'nt':
+            self.skipTest('Windows')
+        with mock.patch.object(extract, '_ON_WINDOWS', False):
+            self.assertEqual(self.extract([('ab:c.txt', b'x')]), 0)
+        self.assertEqual(list_files(self.out), {'ab:c.txt'})
+
+    def test_flat_entry_name_is_safe_everywhere(self):
+        self.assertEqual(flat_entry_name('d/base.bin:hidden'), 'd_base.bin_hidden')
+        self.assertEqual(flat_entry_name('CON'), '_CON')
+        self.assertEqual(flat_entry_name('safe\x1b[31m.txt'), 'safe_[31m.txt')
+        self.assertEqual(flat_entry_name('x\u202etxt.exe'), 'x_txt.exe')
 
     def test_zipentry_extract_all(self):
         apk = build_zip(self.hostile_entries())

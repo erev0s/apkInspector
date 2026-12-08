@@ -15,6 +15,41 @@ def _entry_name_components(filename):
     return re.split(r'[\\/]', filename)
 
 
+_ON_WINDOWS = os.name == 'nt'
+_WINDOWS_RESERVED_NAMES = ({'CON', 'PRN', 'AUX', 'NUL', 'CONIN$', 'CONOUT$'}
+                           | {f'{d}{n}' for d in ('COM', 'LPT') for n in '0123456789\u00b9\u00b2\u00b3'})
+_WINDOWS_BAD_CHARS = set('<>:"|?*') | {chr(i) for i in range(32)}
+
+
+def _is_windows_reserved(part):
+    return part.split('.')[0].rstrip(' ').upper() in _WINDOWS_RESERVED_NAMES
+
+
+def is_unsafe_on_windows(filename):
+    """
+    Checks whether a ZIP entry name has a component that Windows would not store as an ordinary file of that name: a
+    ':' (which names an alternate data stream, hidden from normal listings), one of <>"|?* or a control character, a
+    reserved device name such as CON, NUL, COM1 or CONOUT$ (with or without an extension), or a trailing dot or space (which
+    Windows strips). extract_all_files_from_central_directory treats such names as unsafe when it runs on Windows.
+
+    :param filename: The entry name as found in the central directory
+    :type filename: str
+    :rtype: bool
+    """
+    for part in _entry_name_components(filename):
+        if part in ('', '.', '..'):
+            continue
+        if any(c in _WINDOWS_BAD_CHARS for c in part) or part[-1] in ' .' or _is_windows_reserved(part):
+            return True
+    return False
+
+
+def _windows_safe_component(part):
+    """Makes one path component safe to create on Windows, e.g. 'a:b' -> 'a_b', 'CON.txt' -> '_CON.txt'."""
+    part = ''.join('_' if (c in _WINDOWS_BAD_CHARS or not c.isprintable()) else c for c in part).rstrip(' .') or '_'
+    return '_' + part if _is_windows_reserved(part) else part
+
+
 def is_unsafe_entry_name(filename):
     """
     Checks whether a ZIP entry name could place a file outside the extraction directory. The check does not depend
@@ -57,10 +92,11 @@ def flat_entry_name(filename):
 
     :param filename: The entry name as found in the central directory
     :type filename: str
-    :return: A file name without separators. 'unnamed_entry' if nothing usable is left.
+    :return: A file name without separators, also safe on Windows and free of non-printable characters. 'unnamed_entry' if nothing usable is left.
     :rtype: str
     """
-    return sanitize_entry_name(filename).replace('/', '_') or 'unnamed_entry'
+    flat = sanitize_entry_name(filename).replace('/', '_')
+    return _windows_safe_component(flat) if flat else 'unnamed_entry'
 
 
 def _is_within_directory(base_dir, path):
@@ -314,9 +350,11 @@ def extract_all_files_from_central_directory(apk_file, central_directory_entries
                 continue
 
             modified_filename = filename
-            unsafe_path = is_unsafe_entry_name(filename)
+            unsafe_path = is_unsafe_entry_name(filename) or (_ON_WINDOWS and is_unsafe_on_windows(filename))
             if unsafe_path:
                 sanitized = sanitize_entry_name(filename)
+                if _ON_WINDOWS and sanitized:
+                    sanitized = '/'.join(_windows_safe_component(part) for part in sanitized.split('/'))
                 if not retain_unsafe_paths or not sanitized:
                     logging.warning(f"Unsafe path detected for {filename!r}, skipping entry")
                     continue
@@ -324,6 +362,9 @@ def extract_all_files_from_central_directory(apk_file, central_directory_entries
                 if filename.endswith(('/', '\\')):
                     modified_filename += '/'
                 logging.warning(f"Unsafe path detected for {filename!r}, retaining it as {modified_filename!r}")
+            elif _ON_WINDOWS:
+                # '\\' is a separator on Windows: 'folder\\' is a directory entry and 'a\\b' goes into folder 'a'
+                modified_filename = modified_filename.replace('\\', '/')
 
             if modified_filename.endswith('/'):
                 # A directory entry: create the directory, there is no data to write
