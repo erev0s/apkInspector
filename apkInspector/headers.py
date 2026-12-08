@@ -4,7 +4,7 @@ import os
 import struct
 from typing import Dict
 
-from .extract import extract_file_based_on_header_info, extract_all_files_from_central_directory
+from .extract import extract_file_based_on_header_info, extract_all_files_from_central_directory, flat_entry_name
 from .helpers import pretty_print_header, save_to_json, save_data_to_file
 
 
@@ -485,15 +485,16 @@ class ZipEntry:
 
         :param name: the name of the file to be read/extracted
         :type name: str
-        :param save: boolean to define whether the extracted file should be saved as well or not
+        :param save: boolean to define whether the extracted file should be saved as well or not. It is saved in the current directory as EXTRACTED_ followed by the entry name flattened to one safe file name (see flat_entry_name), e.g. EXTRACTED_res_raw_a.txt for 'res/raw/a.txt'.
         :type save: bool(, optional)
         :return: returns the raw bytes of the filename that was extracted
         :rtype: bytes
+        :raises KeyError: if the name is missing from the central directory or the local headers
         """
         extracted_file = extract_file_based_on_header_info(self.zip, self.get_local_header_dict(name),
                                                            self.get_central_directory_entry_dict(name))[0]
         if save:
-            save_data_to_file(f"EXTRACTED_{name}", extracted_file)
+            save_data_to_file(f"EXTRACTED_{flat_entry_name(name)}", extracted_file)
         return extracted_file
 
     def infolist(self) -> Dict[str, CentralDirectoryEntry]:

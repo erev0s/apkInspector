@@ -49,6 +49,20 @@ def sanitize_entry_name(filename):
     return '/'.join(c for c in _entry_name_components(name) if c not in ('', '.', '..'))
 
 
+def flat_entry_name(filename):
+    """
+    Turns an entry name into a single file name with no directory part, for saving one entry on its own. The name is
+    sanitized first (see sanitize_entry_name), so it can never point outside the directory it is saved in. For
+    example 'res/raw/a.txt' becomes 'res_raw_a.txt' and '../../a.txt' becomes 'a.txt'.
+
+    :param filename: The entry name as found in the central directory
+    :type filename: str
+    :return: A file name without separators. 'unnamed_entry' if nothing usable is left.
+    :rtype: str
+    """
+    return sanitize_entry_name(filename).replace('/', '_') or 'unnamed_entry'
+
+
 def _is_within_directory(base_dir, path):
     """
     Checks that path, once symlinks and '..' are resolved, lies strictly inside base_dir.

@@ -4,7 +4,8 @@ import os
 import sys
 
 from apkInspector import __version__ as version
-from apkInspector.extract import extract_file_based_on_header_info, extract_all_files_from_central_directory
+from apkInspector.extract import extract_file_based_on_header_info, extract_all_files_from_central_directory, \
+    flat_entry_name
 from apkInspector.headers import print_headers_of_filename, ZipEntry, show_and_save_info_of_headers
 from apkInspector.helpers import save_data_to_file, pretty_print_header
 from apkInspector.indicators import apk_tampering_check
@@ -136,7 +137,7 @@ def main():
                     local_header_of_file = zipentry.get_local_header_dict(args.filename)
                     print_headers_of_filename(cd_h_of_file, local_header_of_file)
                     extracted_data = extract_file_based_on_header_info(apk_file, local_header_of_file, cd_h_of_file)[0]
-                    save_data_to_file(f"EXTRACTED_{args.filename}", extracted_data)
+                    save_data_to_file(f"EXTRACTED_{flat_entry_name(args.filename)}", extracted_data)
                 elif args.filename:
                     cd_h_of_file = zipentry.get_central_directory_entry_dict(args.filename)
                     if cd_h_of_file is None:

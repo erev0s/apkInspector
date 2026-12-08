@@ -25,13 +25,17 @@ def save_data_to_file(filename, data):
     :type data: bytes
     :param filename: file to be saved in
     :type filename: str
+    :return: True if the data was saved
+    :rtype: bool
     """
     try:
         with open(filename, 'wb') as output_file:
             output_file.write(data)
         print(f"Data saved to {filename}")
+        return True
     except Exception as e:
         print(f"Error while saving data to {filename}: {e}")
+        return False
 
 
 def save_to_json(filename, dictionary):

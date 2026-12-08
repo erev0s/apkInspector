@@ -7,7 +7,7 @@ import zipfile
 from unittest import mock
 
 from apkInspector.extract import extract_all_files_from_central_directory, is_unsafe_entry_name, \
-    sanitize_entry_name, UNSAFE_PATHS_DIR
+    sanitize_entry_name, flat_entry_name, UNSAFE_PATHS_DIR
 from apkInspector.headers import ZipEntry
 from apkInspector.indicators import zip_tampering_indicators, apk_tampering_check
 
@@ -107,6 +107,26 @@ class ExtractPathTestCase(unittest.TestCase):
         self.assertEqual(sanitize_entry_name('/etc/x'), 'etc/x')
         self.assertEqual(sanitize_entry_name('C:\\Users\\x'), 'Users/x')
         self.assertEqual(sanitize_entry_name('..\\..'), '')
+
+    def test_flat_entry_name(self):
+        self.assertEqual(flat_entry_name('classes.dex'), 'classes.dex')
+        self.assertEqual(flat_entry_name('res/raw/a.txt'), 'res_raw_a.txt')
+        self.assertEqual(flat_entry_name('../../a.txt'), 'a.txt')
+        self.assertEqual(flat_entry_name('..\\..\\a.txt'), 'a.txt')
+        self.assertEqual(flat_entry_name('C:/Users/a.txt'), 'Users_a.txt')
+        self.assertEqual(flat_entry_name('../..'), 'unnamed_entry')
+
+    def test_read_save_stays_in_current_directory(self):
+        apk = build_zip([('res/raw/ok.txt', b'ok'), ('../evil.txt', b'evil')])
+        cwd = os.getcwd()
+        os.chdir(self.work)
+        try:
+            zipentry = ZipEntry.parse(apk)
+            self.assertEqual(zipentry.read('res/raw/ok.txt', save=True), b'ok')
+            self.assertEqual(zipentry.read('../evil.txt', save=True), b'evil')
+        finally:
+            os.chdir(cwd)
+        self.assertEqual(set(os.listdir(self.work)), {'victim.txt', 'EXTRACTED_res_raw_ok.txt', 'EXTRACTED_evil.txt'})
 
     def test_unsafe_paths_skipped_by_default(self):
         self.assertEqual(self.extract(self.hostile_entries()), 0)
