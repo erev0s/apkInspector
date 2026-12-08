@@ -1,0 +1,78 @@
+import contextlib
+import io
+import os
+import shutil
+import tempfile
+import unittest
+import zipfile
+from unittest import mock
+
+import apkInspectorCLI.main as cli
+
+TEST_DIR = os.path.dirname(os.path.abspath(__file__))
+VALID_APK = os.path.join(TEST_DIR, 'res', 'minimal_orig.apk')
+
+
+def write_zip(path, entries):
+    with zipfile.ZipFile(path, 'w') as z:
+        for name, data in entries:
+            z.writestr(name, data)
+
+
+class CliTestCase(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self._cwd = os.getcwd()
+        # decoded_AndroidManifest.xml is written to the current directory
+        os.chdir(self._tmp.name)
+
+    def tearDown(self):
+        os.chdir(self._cwd)
+        self._tmp.cleanup()
+
+    def run_cli(self, *args):
+        out = io.StringIO()
+        with mock.patch('sys.argv', ['apkInspector'] + list(args)), contextlib.redirect_stdout(out):
+            code = cli.main()
+        return code, out.getvalue()
+
+    def test_manifest_valid(self):
+        code, out = self.run_cli('-apk', VALID_APK, '-m')
+        self.assertFalse(code)
+        self.assertTrue(os.path.isfile('decoded_AndroidManifest.xml'))
+
+    def test_manifest_unparsable(self):
+        write_zip('bad.apk', [('AndroidManifest.xml', b'not a binary manifest')])
+        code, out = self.run_cli('-apk', 'bad.apk', '-m')
+        self.assertEqual(code, 1)
+        self.assertIn('Could not decode the AndroidManifest.xml of bad.apk', out)
+        self.assertFalse(os.path.exists('decoded_AndroidManifest.xml'))
+
+    def test_manifest_missing(self):
+        write_zip('none.apk', [('classes.dex', b'x')])
+        code, out = self.run_cli('-apk', 'none.apk', '-m')
+        self.assertEqual(code, 1)
+        self.assertIn('No AndroidManifest.xml found in: none.apk', out)
+
+    def test_manifest_folder_continues_after_bad_apk(self):
+        os.mkdir('apks')
+        write_zip(os.path.join('apks', 'bad.apk'), [('AndroidManifest.xml', b'garbage')])
+        write_zip(os.path.join('apks', 'none.apk'), [('classes.dex', b'x')])
+        shutil.copy(VALID_APK, os.path.join('apks', 'good.apk'))
+        code, out = self.run_cli('-apk', 'apks', '-m')
+        self.assertEqual(code, 1)
+        self.assertEqual(out.count('AndroidManifest was saved as'), 1)
+        self.assertIn('Could not decode', out)
+        self.assertIn('No AndroidManifest.xml found', out)
+
+    def test_specify_manifest_unparsable(self):
+        with open('bad.bin', 'wb') as f:
+            f.write(b'garbage')
+        code, out = self.run_cli('-sm', 'bad.bin')
+        self.assertEqual(code, 1)
+        self.assertIn('Could not decode the AndroidManifest.xml of bad.bin', out)
+        self.assertFalse(os.path.exists('decoded_AndroidManifest.xml'))
+
+
+if __name__ == '__main__':
+    unittest.main()

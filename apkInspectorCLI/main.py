@@ -1,6 +1,7 @@
 import argparse
 import io
 import os
+import sys
 
 from apkInspector import __version__ as version
 from apkInspector.extract import extract_file_based_on_header_info, extract_all_files_from_central_directory
@@ -17,6 +18,30 @@ def print_nested_dict(dictionary, parent_key=''):
         else:
             full_key = f"{parent_key}->{key}" if parent_key else key
             print(f"{full_key}: {value}")
+
+
+def decode_manifest_to_file(raw_manifest, source):
+    """
+    Decodes a binary AndroidManifest.xml and saves it as decoded_AndroidManifest.xml. The input comes from an untrusted
+    APK or file, so a manifest that cannot be decoded is reported instead of crashing the run.
+
+    :param raw_manifest: the encoded AndroidManifest.xml
+    :type raw_manifest: bytes
+    :param source: the APK or file it came from, for the messages
+    :type source: str
+    :return: True if the manifest was decoded and saved
+    :rtype: bool
+    """
+    try:
+        manifest = get_manifest(io.BytesIO(raw_manifest))
+    except Exception as e:
+        error_type = type(e).__name__ if type(e).__module__ == 'builtins' else f"{type(e).__module__}.{type(e).__name__}"
+        print(f"Could not decode the AndroidManifest.xml of {source}: {error_type}: {e}")
+        return False
+    with open("decoded_AndroidManifest.xml", "w", encoding="utf-8") as xml_file:
+        xml_file.write(manifest)
+    print("AndroidManifest was saved as: decoded_AndroidManifest.xml")
+    return True
 
 
 def get_apk_files(path):
@@ -93,6 +118,7 @@ def main():
         if not apk_files:
             print(f"No APK files found at: {args.apk}")
             return
+        exit_code = 0
         for apk in apk_files:
             pretty_print_header(f"Results for {apk}:")
             apk_name = os.path.splitext(apk)[0]
@@ -131,14 +157,16 @@ def main():
                     show_and_save_info_of_headers(zipentry.to_dict()["local_headers"], apk_name, "local", args.export, True)
                     print(f"Central and local headers list complete. Export: {args.export}")
                 elif args.manifest:
+                    if "AndroidManifest.xml" not in zipentry.central_directory.entries or \
+                            "AndroidManifest.xml" not in zipentry.local_headers:
+                        print(f"No AndroidManifest.xml found in: {apk}")
+                        exit_code = 1
+                        continue
                     cd_h_of_file = zipentry.get_central_directory_entry_dict("AndroidManifest.xml")
                     local_header_of_file = zipentry.get_local_header_dict("AndroidManifest.xml")
-                    extracted_data = io.BytesIO(
-                        extract_file_based_on_header_info(apk_file, local_header_of_file, cd_h_of_file)[0])
-                    manifest = get_manifest(extracted_data)
-                    with open("decoded_AndroidManifest.xml", "w", encoding="utf-8") as xml_file:
-                        xml_file.write(manifest)
-                    print("AndroidManifest was saved as: decoded_AndroidManifest.xml")
+                    extracted_data = extract_file_based_on_header_info(apk_file, local_header_of_file, cd_h_of_file)[0]
+                    if not decode_manifest_to_file(extracted_data, apk):
+                        exit_code = 1
                 elif args.analyze:
                     tamperings = apk_tampering_check(zipentry.zip, False)
                     if tamperings['zip tampering']:
@@ -154,13 +182,13 @@ def main():
                         print(f"The AndroidManifest.xml file does not seem to be tampered structurally.")
                 else:
                     parser.print_help()
+        return exit_code
     elif args.specify_manifest:
         with open(args.specify_manifest, 'rb') as enc_manifest:
-            manifest = get_manifest(io.BytesIO(enc_manifest.read()))
-            with open("decoded_AndroidManifest.xml", "w", encoding="utf-8") as xml_file:
-                xml_file.write(manifest)
-            print("AndroidManifest was saved as: decoded_AndroidManifest.xml")
+            raw_manifest = enc_manifest.read()
+        if not decode_manifest_to_file(raw_manifest, args.specify_manifest):
+            return 1
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())
