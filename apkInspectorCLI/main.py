@@ -92,7 +92,7 @@ def main():
     args = parser.parse_args()
 
     if args.version:
-        mm = """
+        mm = r"""
 #                 _     _____                                 _                
 #                | |   |_   _|                               | |               
 #    __ _  _ __  | | __  | |   _ __   ___  _ __    ___   ___ | |_   ___   _ __ 

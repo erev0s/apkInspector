@@ -4,6 +4,7 @@ import os
 import shutil
 import tempfile
 import unittest
+import warnings
 import zipfile
 from unittest import mock
 
@@ -35,6 +36,13 @@ class CliTestCase(unittest.TestCase):
         with mock.patch('sys.argv', ['apkInspector'] + list(args)), contextlib.redirect_stdout(out):
             code = cli.main()
         return code, out.getvalue()
+
+    def test_banner_has_no_invalid_escapes(self):
+        with open(cli.__file__, encoding='utf-8') as f:
+            source = f.read()
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            compile(source, cli.__file__, 'exec')
 
     def test_manifest_valid(self):
         code, out = self.run_cli('-apk', VALID_APK, '-m')
