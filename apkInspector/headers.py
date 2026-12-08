@@ -5,7 +5,7 @@ import struct
 from typing import Dict
 
 from .extract import extract_file_based_on_header_info, extract_all_files_from_central_directory, flat_entry_name
-from .helpers import pretty_print_header, save_to_json, save_data_to_file
+from .helpers import pretty_print_header, save_to_json, save_data_to_file, printable
 
 
 class EndOfCentralDirectoryRecord:
@@ -555,12 +555,12 @@ def print_headers_of_filename(cd_h_of_file, local_header_of_file):
     pretty_print_header("CENTRAL DIRECTORY")
     for k in cd_h_of_file:
         if k == 'Relative offset of local file header' or k == 'Offset in the central directory header':
-            print(f"{k:40} : {hex(int(cd_h_of_file[k]))} | {cd_h_of_file[k]}")
+            print(f"{k:40} : {hex(int(cd_h_of_file[k]))} | {printable(cd_h_of_file[k])}")
         else:
-            print(f"{k:40} : {cd_h_of_file[k]}")
+            print(f"{k:40} : {printable(cd_h_of_file[k])}")
     pretty_print_header("LOCAL HEADER")
     for k in local_header_of_file:
-        print(f"{k:40} : {local_header_of_file[k]}")
+        print(f"{k:40} : {printable(local_header_of_file[k])}")
 
 
 def show_and_save_info_of_headers(entries, apk_name, header_type: str, export: bool, show: bool):

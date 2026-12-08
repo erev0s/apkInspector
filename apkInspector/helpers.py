@@ -2,6 +2,20 @@ import json
 import os
 
 
+def printable(text):
+    """
+    Makes text safe to print on a terminal: characters that are not printable (control characters such as the escape
+    that starts terminal codes, and invisible format characters such as right-to-left overrides) are shown as escape
+    sequences like \\x1b. Entry names come from the APK, so they are printed through this. Ordinary text is unchanged.
+
+    :param text: the text to print
+    :type text: str
+    :return: the printable text
+    :rtype: str
+    """
+    return ''.join(c if c.isprintable() else c.encode('unicode_escape').decode('ascii') for c in str(text))
+
+
 def pretty_print_header(header_text, width=50, char='-'):
     """
     Formatting output used for the CLI
@@ -13,6 +27,7 @@ def pretty_print_header(header_text, width=50, char='-'):
     :param char: which char to be used as a filler
     :type char: str
     """
+    header_text = printable(header_text)
     padding = max(0, width - len(header_text)) // 2
     formatted_header = f"\n{char * padding} {header_text} {char * padding}"
     print(formatted_header)
@@ -54,10 +69,10 @@ def save_data_to_file(filename, data):
     try:
         with open_new_file(filename, 'wb') as output_file:
             output_file.write(data)
-        print(f"Data saved to {filename}")
+        print(f"Data saved to {printable(filename)}")
         return True
     except Exception as e:
-        print(f"Error while saving data to {filename}: {e}")
+        print(f"Error while saving data to {printable(filename)}: {printable(e)}")
         return False
 
 

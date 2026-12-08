@@ -227,6 +227,39 @@ class CliTestCase(unittest.TestCase):
         self.assertIn('Could not process', out)
         self.assertIn('does not seem to be tampered', out)
 
+    def test_terminal_escapes_in_names_are_neutralised(self):
+        evil = 'res/\x1b[2J\x1b[31mfake\u202etxt.exe'
+        write_zip('evil.apk', [('AndroidManifest.xml', b'x'), (evil, b'x'), ('../' + evil, b'x'),
+                               ('dup', b'1'), ('dup/x', b'2')])
+        outputs = []
+        for flags in (['-lc'], ['-ll'], ['-la'], ['-f', evil], ['-a']):
+            code, out = self.run_cli('-apk', 'evil.apk', *flags)
+            outputs.append(out)
+        with self.assertLogs(level='WARNING') as logs:
+            self.run_cli('-apk', 'evil.apk', '-xa')
+        for out in outputs + logs.output:
+            self.assertNotIn('\x1b', out)
+            self.assertNotIn('\u202e', out)
+        self.assertIn('\\x1b[2J', ''.join(outputs))
+
+    def test_single_file_save_message_is_printable(self):
+        name = 'safe\x1b[31m.txt'
+        write_zip('a.apk', [(name, b'data')])
+        code, out = self.run_cli('-apk', 'a.apk', '-f', name, '-x')
+        self.assertFalse(code)
+        self.assertNotIn('\x1b', out)
+        from apkInspector.helpers import save_data_to_file
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            save_data_to_file('direct\x1b[2J.bin', b'x')
+        self.assertNotIn('\x1b', buf.getvalue())
+
+    def test_printable_keeps_normal_text(self):
+        from apkInspector.helpers import printable
+        for text in ('res/raw/a.txt', 'Results for app.apk:', 'ελληνικά/文件.xml', 'a b'):
+            self.assertEqual(printable(text), text)
+        self.assertEqual(printable('a\x1bb\nc'), 'a\\x1bb\\nc')
+
     def test_specify_manifest_unparsable(self):
         with open('bad.bin', 'wb') as f:
             f.write(b'garbage')

@@ -363,9 +363,9 @@ def extract_all_files_from_central_directory(apk_file, central_directory_entries
                         collision_suffix = f"__collision__{random.randint(10000, 99999)}"
                         path_components[i-1] += collision_suffix
                         modified_filename = '/'.join(path_components)
-                        logging.warning(f"Collision detected for {filename}, renaming to {modified_filename}")
+                        logging.warning(f"Collision detected for {filename!r}, renaming to {modified_filename!r}")
                     else:
-                        logging.warning(f"Collision detected for {filename}, skipping entry")
+                        logging.warning(f"Collision detected for {filename!r}, skipping entry")
                     break
             
             # Skip this entry if collision detected and not retaining
@@ -377,12 +377,12 @@ def extract_all_files_from_central_directory(apk_file, central_directory_entries
             # 'a/./b', a file 'a' after an entry 'a/b', or a retained unsafe entry whose sanitized name is taken.
             if os.path.lexists(os.path.join(output_dir, modified_filename)):
                 if not (retain_collisions or unsafe_path):
-                    logging.warning(f"Collision detected for {filename}, the target already exists, skipping entry")
+                    logging.warning(f"Collision detected for {filename!r}, the target already exists, skipping entry")
                     continue
                 while os.path.lexists(os.path.join(output_dir, modified_filename)):
                     modified_filename = f"{modified_filename}__collision__{random.randint(10000, 99999)}"
-                logging.warning(f"Collision detected for {filename}, the target already exists, "
-                                f"renaming to {modified_filename}")
+                logging.warning(f"Collision detected for {filename!r}, the target already exists, "
+                                f"renaming to {modified_filename!r}")
             
             # Extract the file using the local header information. Collisions are checked first, so that no work is
             # spent on entries that are skipped, and the entry may produce at most one byte more than what is left of

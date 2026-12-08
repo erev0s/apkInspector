@@ -7,7 +7,7 @@ from apkInspector import __version__ as version
 from apkInspector.extract import extract_file_based_on_header_info, extract_all_files_from_central_directory, \
     flat_entry_name
 from apkInspector.headers import print_headers_of_filename, ZipEntry, show_and_save_info_of_headers
-from apkInspector.helpers import save_data_to_file, pretty_print_header, open_new_file
+from apkInspector.helpers import save_data_to_file, pretty_print_header, open_new_file, printable
 from apkInspector.indicators import apk_tampering_check
 from apkInspector.axml import get_manifest
 
@@ -18,7 +18,7 @@ def print_nested_dict(dictionary, parent_key=''):
             print_nested_dict(value, parent_key=f"{parent_key}")
         else:
             full_key = f"{parent_key}->{key}" if parent_key else key
-            print(f"{full_key}: {value}")
+            print(f"{printable(full_key)}: {printable(value)}")
 
 
 def error_name(e):
@@ -41,7 +41,7 @@ def decode_manifest_to_file(raw_manifest, source):
     try:
         manifest = get_manifest(io.BytesIO(raw_manifest))
     except Exception as e:
-        print(f"Could not decode the AndroidManifest.xml of {source}: {error_name(e)}: {e}")
+        print(f"Could not decode the AndroidManifest.xml of {printable(source)}: {error_name(e)}: {e}")
         return False
     with open_new_file("decoded_AndroidManifest.xml", "w", encoding="utf-8") as xml_file:
         xml_file.write(manifest)
@@ -146,7 +146,7 @@ def main():
                             try:
                                 extracted_data = extract_file_based_on_header_info(apk_file, local_header_of_file, cd_h_of_file)[0]
                             except Exception as e:
-                                print(f"Could not extract {args.filename} from {apk}: {error_name(e)}: {e}")
+                                print(f"Could not extract {printable(args.filename)} from {printable(apk)}: {error_name(e)}: {e}")
                                 exit_code = 1
                                 continue
                             if not save_data_to_file(f"EXTRACTED_{flat_entry_name(args.filename)}", extracted_data):
@@ -175,7 +175,7 @@ def main():
                     elif args.manifest:
                         if "AndroidManifest.xml" not in zipentry.central_directory.entries or \
                                 "AndroidManifest.xml" not in zipentry.local_headers:
-                            print(f"No AndroidManifest.xml found in: {apk}")
+                            print(f"No AndroidManifest.xml found in: {printable(apk)}")
                             exit_code = 1
                             continue
                         cd_h_of_file = zipentry.get_central_directory_entry_dict("AndroidManifest.xml")
@@ -183,7 +183,7 @@ def main():
                         try:
                             extracted_data = extract_file_based_on_header_info(apk_file, local_header_of_file, cd_h_of_file)[0]
                         except Exception as e:
-                            print(f"Could not extract the AndroidManifest.xml of {apk}: {error_name(e)}: {e}")
+                            print(f"Could not extract the AndroidManifest.xml of {printable(apk)}: {error_name(e)}: {e}")
                             exit_code = 1
                             continue
                         if not decode_manifest_to_file(extracted_data, apk):
@@ -205,7 +205,7 @@ def main():
                         parser.print_help()
             except Exception as e:
                 # One unreadable APK (e.g. a corrupt zip structure) must not stop the run for the others
-                print(f"Could not process {apk}: {error_name(e)}: {e}")
+                print(f"Could not process {printable(apk)}: {error_name(e)}: {e}")
                 exit_code = 1
         return exit_code
     elif args.specify_manifest:
