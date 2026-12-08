@@ -129,22 +129,27 @@ def main():
             apk_name = os.path.splitext(apk)[0]
             with open(apk, 'rb') as apk_file:
                 zipentry = ZipEntry.parse(apk_file)
-                if args.filename and args.extract:
-                    cd_h_of_file = zipentry.get_central_directory_entry_dict(args.filename)
-                    if cd_h_of_file is None:
+                if args.filename:
+                    if args.filename not in zipentry.central_directory.entries:
                         print(f"It appears that file: {args.filename} is not among the entries of the central directory!")
-                        return
+                        exit_code = 1
+                        continue
+                    if args.filename not in zipentry.local_headers:
+                        print(f"It appears that file: {args.filename} has no local header, so it cannot be read!")
+                        exit_code = 1
+                        continue
+                    cd_h_of_file = zipentry.get_central_directory_entry_dict(args.filename)
                     local_header_of_file = zipentry.get_local_header_dict(args.filename)
                     print_headers_of_filename(cd_h_of_file, local_header_of_file)
-                    extracted_data = extract_file_based_on_header_info(apk_file, local_header_of_file, cd_h_of_file)[0]
-                    save_data_to_file(f"EXTRACTED_{flat_entry_name(args.filename)}", extracted_data)
-                elif args.filename:
-                    cd_h_of_file = zipentry.get_central_directory_entry_dict(args.filename)
-                    if cd_h_of_file is None:
-                        print(f"It appears that file: {args.filename} is not among the entries of the central directory!")
-                        return
-                    local_header_of_file = zipentry.get_local_header_dict(args.filename)
-                    print_headers_of_filename(cd_h_of_file, local_header_of_file)
+                    if args.extract:
+                        try:
+                            extracted_data = extract_file_based_on_header_info(apk_file, local_header_of_file, cd_h_of_file)[0]
+                        except Exception as e:
+                            print(f"Could not extract {args.filename} from {apk}: {error_name(e)}: {e}")
+                            exit_code = 1
+                            continue
+                        if not save_data_to_file(f"EXTRACTED_{flat_entry_name(args.filename)}", extracted_data):
+                            exit_code = 1
                 elif args.extract_all:
                     print(f"Number of entries: {len(zipentry.central_directory.entries)}")
                     result = extract_all_files_from_central_directory(apk_file, zipentry.to_dict()["central_directory"], zipentry.to_dict()["local_headers"], apk_name,

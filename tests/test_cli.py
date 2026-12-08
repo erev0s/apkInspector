@@ -109,6 +109,52 @@ class CliTestCase(unittest.TestCase):
         self.assertFalse(code)
         self.assertFalse(os.path.exists('evil.txt'))
 
+    def test_single_file_missing_name(self):
+        write_zip('a.apk', [('ok.txt', b'ok')])
+        code, out = self.run_cli('-apk', 'a.apk', '-f', 'nope.txt', '-x')
+        self.assertEqual(code, 1)
+        self.assertIn('nope.txt is not among the entries of the central directory', out)
+        code, out = self.run_cli('-apk', 'a.apk', '-f', 'nope.txt')
+        self.assertEqual(code, 1)
+
+    def test_single_file_missing_name_continues_in_folder(self):
+        os.mkdir('apks')
+        write_zip(os.path.join('apks', 'a.apk'), [('other.txt', b'x')])
+        write_zip(os.path.join('apks', 'b.apk'), [('ok.txt', b'ok')])
+        code, out = self.run_cli('-apk', 'apks', '-f', 'ok.txt')
+        self.assertEqual(code, 1)
+        self.assertIn('ok.txt is not among the entries', out)
+        self.assertIn('CENTRAL DIRECTORY', out)
+
+    def test_single_file_nested_name(self):
+        write_zip('a.apk', [('res/raw/ok.txt', b'nested')])
+        code, out = self.run_cli('-apk', 'a.apk', '-f', 'res/raw/ok.txt', '-x')
+        self.assertFalse(code)
+        with open('EXTRACTED_res_raw_ok.txt', 'rb') as f:
+            self.assertEqual(f.read(), b'nested')
+
+    def test_single_file_unsafe_name_stays_here(self):
+        os.mkdir('here')
+        os.chdir('here')
+        write_zip('a.apk', [('../../evil.txt', b'evil')])
+        code, out = self.run_cli('-apk', 'a.apk', '-f', '../../evil.txt', '-x')
+        self.assertFalse(code)
+        self.assertEqual(sorted(os.listdir('.')), ['EXTRACTED_evil.txt', 'a.apk'])
+        self.assertEqual(sorted(os.listdir('..')), ['here'])
+
+    def test_single_file_corrupt(self):
+        with zipfile.ZipFile('corrupt.apk', 'w', zipfile.ZIP_DEFLATED) as z:
+            z.writestr('bad.txt', b'B' * 500)
+        raw = bytearray(open('corrupt.apk', 'rb').read())
+        start = raw.index(b'bad.txt') + len('bad.txt')
+        raw[start:start + 4] = b'\xff\xff\xff\xff'
+        with open('corrupt.apk', 'wb') as f:
+            f.write(raw)
+        code, out = self.run_cli('-apk', 'corrupt.apk', '-f', 'bad.txt', '-x')
+        self.assertEqual(code, 1)
+        self.assertIn('Could not extract bad.txt from corrupt.apk: zlib.error', out)
+        self.assertFalse(os.path.exists('EXTRACTED_bad.txt'))
+
     def test_specify_manifest_unparsable(self):
         with open('bad.bin', 'wb') as f:
             f.write(b'garbage')
