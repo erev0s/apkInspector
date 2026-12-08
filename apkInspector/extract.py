@@ -179,8 +179,13 @@ def extract_all_files_from_central_directory(apk_file, central_directory_entries
                 logging.warning(f"Unsafe path detected for {filename!r}, retaining it as {modified_filename!r}")
 
             # Extract the file using the local header information
-            extracted_data = \
-                extract_file_based_on_header_info(apk_file, local_header_entries[filename], cd_header_info)[0]
+            try:
+                extracted_data = \
+                    extract_file_based_on_header_info(apk_file, local_header_entries[filename], cd_header_info)[0]
+            except Exception as e:
+                # A corrupt entry (e.g. invalid deflate data, no local header) must not abort the extraction
+                logging.warning(f"Could not extract entry {filename!r}, skipping entry: {e}")
+                continue
             
             # Check for file/directory collisions and rename if necessary
             path_components = modified_filename.split('/')

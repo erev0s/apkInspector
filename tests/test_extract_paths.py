@@ -31,6 +31,18 @@ def build_zip(entries):
     return io.BytesIO(raw)
 
 
+def build_zip_with_corrupt_entry(entries, corrupt_name):
+    """Builds an in-memory deflated ZIP and overwrites the start of corrupt_name's compressed data."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as z:
+        for name, data in entries:
+            z.writestr(name, data)
+    raw = bytearray(buf.getvalue())
+    start = raw.index(corrupt_name.encode()) + len(corrupt_name)  # first occurrence: the local header
+    raw[start:start + 4] = b'\xff\xff\xff\xff'
+    return io.BytesIO(bytes(raw))
+
+
 def list_files(root):
     found = set()
     for dirpath, _, files in os.walk(root):
@@ -136,6 +148,13 @@ class ExtractPathTestCase(unittest.TestCase):
     def test_unwritable_name_does_not_abort_extraction(self):
         entries = [('first.txt', b'1'), ('x' * 300 + '.txt', b'x'), ('last.txt', b'2')]
         self.assertEqual(self.extract(entries), 0)
+        self.assertEqual(list_files(self.out), {'first.txt', 'last.txt'})
+
+    def test_corrupt_entry_does_not_abort_extraction(self):
+        apk = build_zip_with_corrupt_entry([('first.txt', b'first' * 50), ('bad.txt', b'bad' * 50),
+                                            ('last.txt', b'last' * 50)], 'bad.txt')
+        d = ZipEntry.parse(apk).to_dict()
+        extract_all_files_from_central_directory(apk, d['central_directory'], d['local_headers'], self.out)
         self.assertEqual(list_files(self.out), {'first.txt', 'last.txt'})
 
     def test_collisions_still_handled(self):
